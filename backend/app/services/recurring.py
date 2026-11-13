@@ -53,6 +53,59 @@ FREQUENCY_BANDS = (
 INCOME_TOLERANCE = 0.60
 OUTFLOW_TOLERANCE = 0.25
 
+# Price changes on recurring BILLS (a daycare rate cut, a subscription price
+# bump). The long-run median keeps projecting the old price until the new one
+# is a majority of the history — months of wrong forecasts. When the most
+# recent RATE_CHANGE_MIN_RUN+ charges agree with each other (within
+# RATE_RUN_TOLERANCE) and differ from the median by more than
+# RATE_CHANGE_MIN_DELTA, the stream projects at the new amount instead.
+# Outflows only: paychecks have their own model (services/pay_schedule).
+RATE_CHANGE_MIN_RUN = 2
+RATE_RUN_TOLERANCE = 0.01
+RATE_CHANGE_MIN_DELTA = 0.02
+
+
+# A bill whose price moved by MORE than the outflow tolerance (a weekly bill going
+# from $500 to $300) fails the whole-history variance check and used to
+# vanish from the forecast entirely. Fall back to the longest trailing stretch
+# of charges that is itself steady, provided it has at least this many charges.
+STABLE_SUFFIX_MIN = 4
+# ...and only when that stretch is a real CADENCE: at least this share of its
+# gaps must fall inside the frequency band. Without it, similar-sized but
+# irregular purchases (gas fill-ups a few days to a few months apart) pass as a bill.
+STABLE_SUFFIX_CADENCE_SHARE = 0.75
+
+
+def stable_suffix_len(abs_amounts: list[float], tolerance: float) -> int:
+    """Length of the longest trailing run of `abs_amounts` (date-ordered)
+    whose values all sit within `tolerance` of that run's own median."""
+    best = 0
+    for k in range(1, len(abs_amounts) + 1):
+        tail = abs_amounts[-k:]
+        med = sorted(tail)[len(tail) // 2]
+        if med > 0 and all(abs(a - med) / med < tolerance for a in tail):
+            best = k
+    return best
+
+
+def current_amount(abs_amounts: list[float], median_amount: float) -> Optional[float]:
+    """The new steady amount if the trailing run of charges shows a price
+    change, else None. `abs_amounts` must be date-ordered."""
+    if not abs_amounts or median_amount <= 0:
+        return None
+    last = abs_amounts[-1]
+    run = 0
+    for a in reversed(abs_amounts):
+        if abs(a - last) <= RATE_RUN_TOLERANCE * last:
+            run += 1
+        else:
+            break
+    if run < RATE_CHANGE_MIN_RUN or run == len(abs_amounts):
+        return None
+    if abs(last - median_amount) / median_amount <= RATE_CHANGE_MIN_DELTA:
+        return None
+    return round(sum(abs_amounts[-run:]) / run, 2)
+
 
 def classify_frequency(median_interval: float) -> Optional[tuple[str, int]]:
     """(band_name, per_year_multiplier) for a median day-gap, or None."""
@@ -85,6 +138,9 @@ class RecurringStream:
     # Income only: same-payer deposits set aside as bonuses/one-offs
     # ((date, amount) pairs) — excluded from the amount and the cadence.
     extras: list = field(default_factory=list, repr=False)
+    # Outflows only: the long-run median before a detected price change
+    # (median_amount then holds the NEW amount); None when there was none.
+    previous_amount: Optional[float] = None
 
     @property
     def annual_multiplier(self) -> int:
@@ -213,8 +269,24 @@ def detect_streams(
                 abs_amounts = [a for _, a in occurrences]
                 dates_ = [d for d, _ in occurrences]
                 median_amount = sorted(abs_amounts)[len(abs_amounts) // 2]
+        from_suffix = False
         if not all(abs(a - median_amount) / median_amount < tolerance for a in abs_amounts):
-            continue
+            if is_income:
+                continue
+            k = stable_suffix_len(abs_amounts, tolerance)
+            if k < STABLE_SUFFIX_MIN:
+                continue
+            sorted_txns = sorted_txns[-k:]
+            abs_amounts = abs_amounts[-k:]
+            dates_ = dates_[-k:]
+            median_amount = sorted(abs_amounts)[len(abs_amounts) // 2]
+            from_suffix = True
+
+        previous_amount = None
+        if not is_income:
+            new_amount = current_amount(abs_amounts, median_amount)
+            if new_amount is not None:
+                previous_amount, median_amount = median_amount, new_amount
 
         intervals = [(dates_[i + 1] - dates_[i]).days for i in range(len(dates_) - 1)]
         if not intervals:
@@ -236,6 +308,11 @@ def detect_streams(
             if not classification:
                 continue
             frequency, per_year = classification
+            if from_suffix:
+                lo, hi = next((b[1], b[2]) for b in FREQUENCY_BANDS if b[0] == frequency)
+                in_band = sum(1 for i in intervals if lo <= i <= hi)
+                if in_band < STABLE_SUFFIX_CADENCE_SHARE * len(intervals):
+                    continue
 
         active_months = tuple(sorted({d.month for d in dates_}))
         # Seasonal needs EVIDENCE of an off-season: an actual gap in the
@@ -260,5 +337,6 @@ def detect_streams(
             schedule=schedule,
             schedule_fit=schedule_fit,
             extras=extras,
+            previous_amount=previous_amount,
         ))
     return streams

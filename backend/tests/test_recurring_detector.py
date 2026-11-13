@@ -210,3 +210,75 @@ def test_recurring_detection_one_off_exclusion(db: Session, factory):
 
     # With len(txn_list) == 1, the detector skips (> 1 check in production)
     # One-off deposits don't create recurring entries
+
+
+# ─── Price changes on recurring bills ─────────────────────────
+from types import SimpleNamespace
+
+from app.services.recurring import current_amount, detect_streams
+
+
+def _weekly(amounts, start=datetime.date(2026, 8, 6), name="Daycare"):
+    return [
+        SimpleNamespace(date=start + datetime.timedelta(days=7 * i), amount=a,
+                        merchant_name=name, name=name)
+        for i, a in enumerate(amounts)
+    ]
+
+
+def test_current_amount_needs_a_trailing_run_of_two():
+    assert current_amount([100, 100, 100, 90], 100) is None          # one charge isn't a change
+    assert current_amount([100, 100, 100, 90, 90], 100) == 90.0
+    assert current_amount([100, 100, 100], 100) is None               # no change at all
+    assert current_amount([90, 90], 90) is None                       # whole history is the run
+    assert current_amount([100, 100, 101, 101], 101) is None          # within 2% of the median
+
+
+def test_detector_projects_the_new_amount_after_a_rate_cut():
+    s, = detect_streams(_weekly([300] * 10 + [260, 260]))
+    assert s.median_amount == 260
+    assert s.previous_amount == 300
+    assert s.frequency == "weekly"
+
+
+def test_detector_keeps_median_without_a_change():
+    s, = detect_streams(_weekly([300] * 6))
+    assert s.median_amount == 300
+    assert s.previous_amount is None
+
+
+def test_rate_change_is_not_applied_to_income():
+    txns = _weekly([-1000] * 6 + [-1100, -1100], name="Payroll")
+    s, = detect_streams(txns)
+    assert s.previous_amount is None
+
+
+def test_big_price_change_keeps_the_recent_steady_stretch():
+    # $500/wk for months, then a >25% cut — whole history fails tolerance,
+    # but the trailing steady stretch is a clean weekly bill at the new rate.
+    s, = detect_streams(_weekly([500] * 6 + [300] * 5 + [260, 260]))
+    assert s.frequency == "weekly"
+    assert s.median_amount == 260
+    assert s.previous_amount == 300
+    assert len(s.txns) == 7
+
+
+def test_irregular_amounts_still_rejected():
+    assert detect_streams(_weekly([50, 400, 90, 300, 20, 250, 60])) == []
+
+
+def test_stable_suffix_needs_four_charges():
+    assert detect_streams(_weekly([500] * 6 + [300] * 3)) == []
+
+
+def test_irregular_purchases_of_similar_size_are_not_a_bill():
+    # Gas fill-ups: amounts drift past 25% early on, the recent stretch is
+    # similar-sized, but the gaps are all over the place.
+    start = datetime.date(2026, 1, 5)
+    gaps = [0, 40, 30, 15, 60, 28, 9, 50, 22]
+    amounts = [30, 90, 70, 75, 80, 72, 85, 78, 82]
+    txns, d = [], start
+    for g, a in zip(gaps, amounts):
+        d = d + datetime.timedelta(days=g)
+        txns.append(SimpleNamespace(date=d, amount=a, merchant_name="Gas", name="Gas"))
+    assert detect_streams(txns) == []

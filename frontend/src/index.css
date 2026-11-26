@@ -190,6 +190,22 @@ a:hover { text-decoration: underline; }
 .app-layout {
   display: flex;
   min-height: 100vh;
+  /* Wrap so the ReadOnlyBanner (a flex child, rendered first) can take
+     a full-width row of its own above <main>. Without wrap it became a
+     ~170px full-height COLUMN beside the fixed sidebar, pushing all page
+     content right and off-screen — only in browsers whose view-mode
+     cookie is "readonly". align-content keeps the banner row its
+     natural height instead of stretching to fill 100vh. */
+  flex-wrap: wrap;
+  align-content: flex-start;
+}
+.readonly-banner {
+  flex: 0 0 100%;
+}
+@media (min-width: 769px) {
+  /* Desktop: the fixed 240px sidebar overlaps the banner's left edge —
+     inset its content so the text + button stay visible. */
+  .readonly-banner { padding-left: 256px !important; }
 }
 
 .sidebar {

@@ -85,6 +85,7 @@ export function QuickAddFab({ onSaved }) {
   return (
     <>
       <button
+        data-corner-cluster=""
         onClick={() => setOpen(true)}
         title="Quick add transaction (Cmd-K → 'add' for keyboard equivalent)"
         style={{

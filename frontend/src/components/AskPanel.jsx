@@ -232,6 +232,7 @@ function FloatingAskButton({ onClick, hidden }) {
   return (
     <button
       type="button"
+      data-corner-cluster=""
       onClick={onClick}
       aria-label="Ask Tusk about your finances"
       title="Ask Tusk"
@@ -284,6 +285,18 @@ function FloatingAskButton({ onClick, hidden }) {
 // 2-second timer flips `active` to true so the buttons stay reachable
 // on tablets/phones (the mobile CSS already provides bottom clearance
 // — proximity exists for desktop pointer use).
+const CONTROL_SELECTOR =
+  'button, a[href], input, select, textarea, [role="button"], [role="link"], [role="checkbox"], [role="menuitem"]'
+
+function pageControlUnder(x, y) {
+  if (typeof document === 'undefined' || !document.elementsFromPoint) return false
+  for (const el of document.elementsFromPoint(x, y)) {
+    if (el.closest('[data-corner-cluster]')) continue
+    return !!el.closest(CONTROL_SELECTOR)
+  }
+  return false
+}
+
 export function useNearCorner() {
   const [active, setActive] = useState(false)
   useEffect(() => {
@@ -296,7 +309,13 @@ export function useNearCorner() {
       // 52px button + small approach buffer, but narrow enough to
       // exclude the Apply/Delete column on Rules etc.
       const near = e.clientX > w - 80 && e.clientY > h - 180
-      setActive(near)
+      // If a real page control (e.g. an insight card's dismiss ✕) sits
+      // under the cursor beneath the cluster, let it win: keep the
+      // cluster faded + click-through so the click lands on the control
+      // instead of opening Quick Add / Ask. Cluster buttons are skipped
+      // via data-corner-cluster (they're only in the hit-test stack
+      // while active).
+      setActive(near && !pageControlUnder(e.clientX, e.clientY))
     }
     window.addEventListener('pointermove', onMove)
     return () => {

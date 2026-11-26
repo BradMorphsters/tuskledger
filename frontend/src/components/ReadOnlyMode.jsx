@@ -122,6 +122,7 @@ export function ReadOnlyBanner({ show, onModeChange }) {
   return (
     <div
       role="status"
+      className="readonly-banner"
       style={{
         background: 'rgba(175, 169, 236, 0.12)',
         borderBottom: '1px solid rgba(175, 169, 236, 0.3)',

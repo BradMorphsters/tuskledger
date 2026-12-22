@@ -15,8 +15,9 @@ from pathlib import Path
 
 from app.database import engine, Base, SessionLocal, demo_engine, DemoSessionLocal
 from app.config import settings
-from app.dependencies import require_auth
+from app.dependencies import require_auth, require_real_auth
 from app.migrations import run_startup_migrations
+from app.request_trust import rejection_reason
 from app.services.auth_service import generate_session_secret
 from app.services.db_backup import run_startup_backup
 from app.routers import (
@@ -316,7 +317,8 @@ async def lifespan(app: FastAPI):
             "\n"
             "============================================================\n"
             "  ⚠  DEV_BYPASS_AUTH is ON — login page is disabled.\n"
-            "     Every request is treated as authenticated.\n"
+            "     Requests from this machine are treated as authenticated.\n"
+            "     Other devices must log in (or use a paired phone token).\n"
             "     Unset DEV_BYPASS_AUTH in .env to restore login + MFA.\n"
             "============================================================\n",
             flush=True,
@@ -340,11 +342,9 @@ async def lifespan(app: FastAPI):
         # SECOND EXCEPTION: when LAN_SYNC_ENABLED is true, the user has
         # deliberately enabled mobile sync over their home Wi-Fi. The
         # mobile API has its own device-token auth (see routers/mobile.py)
-        # that doesn't depend on DEV_BYPASS_AUTH. The web UI on the LAN
-        # is the same trust boundary as the desktop browser session in
-        # this configuration — explicit user choice, on a network they
-        # control. Crashing here would block the feature from ever
-        # working, which is the opposite of what we want.
+        # that doesn't depend on DEV_BYPASS_AUTH, and the bypass itself only
+        # covers requests from this machine (see app/request_trust.py), so
+        # the LAN bind doesn't open the rest of the API.
         if not settings.DEMO_LOCKED and not settings.LAN_SYNC_ENABLED:
             host = _detect_listen_host()
             if host and host not in ("127.0.0.1", "localhost", "::1"):
@@ -356,6 +356,17 @@ async def lifespan(app: FastAPI):
                     "to your home Wi-Fi for the mobile app, or set "
                     "DEV_BYPASS_AUTH=false in .env."
                 )
+
+        if settings.TRUST_LAN_CLIENTS and not settings.DEMO_LOCKED:
+            print(
+                "\n"
+                "============================================================\n"
+                "  ⚠  TRUST_LAN_CLIENTS is ON with login disabled.\n"
+                "     Anyone on this network has full control of the app,\n"
+                "     including approving trades if agent trading is armed.\n"
+                "============================================================\n",
+                flush=True,
+            )
 
     # Production-Plaid + un-verified webhooks is a forged-event hazard if
     # the webhook endpoint ever gets exposed (tunnel, port-forward, etc.).
@@ -428,15 +439,9 @@ app.add_middleware(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:3000"],
-    # Allow LAN-IP origins (e.g. http://192.168.1.42:3000) so a phone
-    # on the same wifi can reach the dev server at the Mac's LAN IP.
-    # The regex is intentionally narrow: only RFC1918 private ranges
-    # (10/8, 172.16/12, 192.168/16) on the dev ports. Public IPs and
-    # arbitrary hostnames don't match — if you ever expose Tusk Ledger
-    # on the public internet (Cloudflare Tunnel etc.), the upstream
-    # already does origin checking and the request reaches FastAPI as
-    # 127.0.0.1 anyway.
-    allow_origin_regex=r"http://(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}):(3000|5173)",
+    # No LAN-IP origins: a phone browser loads the UI from Vite and calls /api
+    # on that same origin, so it never needs CORS. Allowing them let any other
+    # device's web page on port 3000 read this API with the user's cookies.
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-Requested-With", "X-Device-Token"],
@@ -524,6 +529,33 @@ async def read_only_gate(request: Request, call_next):
                 )
     return await call_next(request)
 
+
+_SECURITY_HEADERS = {
+    # No other page may frame the UI (clickjacking the trade Approve button).
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
+
+
+# Registered last, so it runs first: refused requests never reach the
+# session, the read-only gate or a route.
+@app.middleware("http")
+async def request_trust_gate(request: Request, call_next):
+    """Refuse cross-site and DNS-rebinding requests. See app/request_trust.py."""
+    reason = rejection_reason(request)
+    if reason:
+        response = JSONResponse(
+            status_code=403, content={"detail": reason, "code": "untrusted_request"},
+        )
+    else:
+        response = await call_next(request)
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
+
+
 # Auth router is unprotected (login/setup must be reachable pre-auth).
 app.include_router(auth.router)
 # Webhook router is also unprotected — it's called by Plaid, not the user.
@@ -587,7 +619,9 @@ app.include_router(rotation.router, dependencies=protected)
 app.include_router(edgar.router, dependencies=protected)
 # Agent Trading tab — read-only oversight over the agentic-trading decision
 # log (positions, activity, guardrail breaches). Never executes a trade.
-app.include_router(agent_trading.router, dependencies=protected)
+# require_real_auth: its state is live in demo mode too, so a demo cookie
+# must not stand in for a login.
+app.include_router(agent_trading.router, dependencies=[Depends(require_real_auth)])
 # Curated AI chat — pre-built prompts answered with pre-computed numbers
 # + local Ollama narration. Same protection as data routers since the
 # bundles read transactions, snapshots, and account balances.

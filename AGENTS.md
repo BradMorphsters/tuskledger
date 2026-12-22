@@ -373,7 +373,7 @@ loop is the source of truth. Don't introduce a third sync path.
 
 ### Auth is opt-out (kind of)
 Default behavior: bcrypt password + TOTP MFA, session cookie signed
-with `SESSION_SECRET`. **`DEV_BYPASS_AUTH=true` skips all of it.** Many
+with `SESSION_SECRET`. **`DEV_BYPASS_AUTH=true` skips all of it, for requests from the laptop itself only (`app/request_trust.py`).** Many
 single-machine users run with this on. The user has explicitly
 acknowledged this for their setup. Don't try to "improve security" by
 removing the bypass flag.

@@ -208,7 +208,7 @@ Everything lives in `backend/.env`. See [`backend/.env.example`](backend/.env.ex
 | `PLAID_ENV` | `sandbox` | `sandbox` or `production` |
 | `SESSION_SECRET` | random per restart | Set to a long random string to keep sessions across restarts |
 | `SYNC_INTERVAL_HOURS` | `6` | Background sync cadence |
-| `DEV_BYPASS_AUTH` | `false` | Set `true` to skip login while iterating on UI. **Never enable this on a machine that anyone else can reach.** |
+| `DEV_BYPASS_AUTH` | `false` | Set `true` to skip login on this machine while iterating on UI. Other devices still have to log in unless you also set `TRUST_LAN_CLIENTS=true`. |
 | `PLAID_WEBHOOK_VERIFY` | `false` | Verify Plaid-Verification JWT on incoming webhooks |
 | `LLM_ENABLED` | `false` | Optional. Flip on to render the Dashboard "AI insights" card via a local Ollama model. See below. |
 | `LLM_MODEL` | `llama3.1:8b` | Any tag Ollama knows (`phi3:mini` for older hardware, `llama3.1:70b` if you have the RAM). |
@@ -267,7 +267,7 @@ To enable, set `LAN_SYNC_ENABLED=true` in `backend/.env` and restart — the lau
 
 ### PWA (fallback)
 
-The laptop's React UI also installs as a Progressive Web App from mobile Safari — useful when you don't want a TestFlight build, or for off-Wi-Fi access via Cloudflare Tunnel. Get your laptop's IP (`ipconfig getifaddr en0`), open `http://<ip>:3000/?view=readonly` in mobile Safari, Share → Add to Home Screen. The `?view=readonly` param sets a per-device cookie that hides edit affordances and 403s any mutating request server-side. Off-WiFi: install [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), create a named tunnel pointing at `127.0.0.1:3000`, and put Cloudflare Access in front with a single-email allowlist. Step-by-step in [MOBILE.md](MOBILE.md).
+The laptop's React UI also installs as a Progressive Web App from mobile Safari — useful when you don't want a TestFlight build, or for off-Wi-Fi access via Cloudflare Tunnel. Start with `TUSKLEDGER_WEB_LAN=true ./start.sh`, get your laptop's IP (`ipconfig getifaddr en0`), open `http://<ip>:3000/?view=readonly` in mobile Safari, Share → Add to Home Screen. The `?view=readonly` param sets a per-device cookie that hides edit affordances and 403s any mutating request server-side. Off-WiFi: install [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), create a named tunnel pointing at `127.0.0.1:3000`, and put Cloudflare Access in front with a single-email allowlist. Step-by-step in [MOBILE.md](MOBILE.md).
 
 The read-only middleware is enforced server-side, layered on top of `require_auth` — even an authenticated session that's flagged read-only cannot POST/PUT/DELETE outside a tiny allowlist (auth, view toggle, demo-mode toggle). Flip back to edit mode by hitting any URL with `?view=edit`.
 

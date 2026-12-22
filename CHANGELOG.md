@@ -6,6 +6,38 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
 
 ## [Unreleased]
 
+### Security — Network trust, cross-site requests, dev-server exposure
+- **"No login" now means "no login on this laptop".** With
+  `LAN_SYNC_ENABLED=true` the API listens on the whole network, and
+  `DEV_BYPASS_AUTH=true` was honored for every device on it. Other devices
+  must now log in. `TRUST_LAN_CLIENTS=true` restores the old behavior. The
+  iOS app is unaffected (it uses its own paired token).
+- **The demo cookie is no longer a login.** Setting `fintrack_mode=demo` by
+  hand skipped authentication, including on agent-trading routes, whose
+  state is real in demo mode. Those routes now always need real auth.
+- **First-run setup only works from the laptop**, so another device can't
+  create the owner account first.
+- **Cross-site and DNS-rebinding requests are refused**, so a website open in
+  the browser can't drive the local API. A custom domain (e.g. a tunnel)
+  must be listed in `ALLOWED_HOSTS`.
+- **The web UI dev server listens on the laptop only.** Opt in for a phone
+  browser with `TUSKLEDGER_WEB_LAN=true`. Vite is updated to 8.4.5
+  (GHSA-p4f5-76q4-ffq7, remote code execution) and React Router to 7.18.8.
+  Run `npm ci` in `frontend/` to pick these up.
+- LAN origins removed from CORS; the UI can't be framed; production Plaid
+  webhooks from outside always need a valid signature; the database and its
+  backups are owner-readable only; more secret and runtime files are excluded
+  from git and Docker builds.
+- Fixed: the Plaid webhook endpoint rejected every JSON webhook with a 422
+  before the handler ran; it now reads the raw body.
+- Mobile and `tuskledger-mcp` lockfiles refreshed for dependency advisories.
+- Fixed: daily database backups were deleted right after being written once
+  14 hand-made copies (`…-pre-import-….db`) existed in `backups/`. Pruning now
+  only touches files named `<db>-YYYY-MM-DD.db`.
+- Expired, unclaimed phone pairing codes are cleared when a new one is made.
+- CI now fails when backend or frontend tests fail; the backend suite no
+  longer depends on `DEV_BYPASS_AUTH` being set in the environment.
+
 ### Added — Wash-sale watch on the Trading Tax page
 - Forward-looking companion to the wash-sale audit: **Don't buy back**
   lists every loss sale from the last 30 days with the first date a

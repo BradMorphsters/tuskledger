@@ -56,10 +56,11 @@ backend/scripts/
 .env
 .env.local
 .env.production
-.env.*.local
+.env.*
+!.env.example
 backend/.env
 frontend/.env
-backend/.encryption_key
+.encryption_key*
 *.pem
 *.key
 *_secret

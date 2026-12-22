@@ -5,6 +5,7 @@ from fastapi import HTTPException, Request, status
 
 from app.config import settings
 from app.database import _is_demo_request
+from app.request_trust import bypass_applies, is_trusted_client
 
 
 def require_auth(request: Request) -> int:
@@ -14,15 +15,34 @@ def require_auth(request: Request) -> int:
     FastAPI dependency on routers that must be gated behind login+MFA.
 
     Three short-circuits ahead of the real check:
-      1. DEV_BYPASS_AUTH=true — global escape hatch for local iteration.
-      2. The request is in demo mode (cookie says so) — synthetic data has
-         no privacy concern, no auth needed.
+      1. DEV_BYPASS_AUTH=true and the request comes from the laptop itself.
+      2. The request is in demo mode — synthetic data, no auth needed. The
+         cookie is client-supplied and some routes also touch non-database
+         state, so off the public demo this too is laptop-only.
       3. Otherwise, normal session+MFA gating applies.
     """
-    if settings.DEV_BYPASS_AUTH:
+    if bypass_applies(request):
         return 0
-    if _is_demo_request(request):
+    if _is_demo_request(request) and (
+        settings.DEMO_LOCKED or is_trusted_client(request)
+    ):
         return 0
+    return _require_session(request)
+
+
+def require_real_auth(request: Request) -> int:
+    """Like require_auth, but a demo cookie never stands in for a login.
+
+    For routes whose state isn't in the database, so the demo cookie doesn't
+    redirect them to synthetic data. Agent trading is the one that matters:
+    its proposals and Robinhood connection are the real ones in either mode.
+    """
+    if settings.DEMO_LOCKED or bypass_applies(request):
+        return 0
+    return _require_session(request)
+
+
+def _require_session(request: Request) -> int:
     user_id = request.session.get("user_id")
     mfa_ok = request.session.get("mfa_verified")
     if not user_id or not mfa_ok:

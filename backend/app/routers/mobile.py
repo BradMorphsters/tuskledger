@@ -520,6 +520,13 @@ def pair_start(
     now = utcnow()
     expires_at = now + datetime.timedelta(seconds=_PAIRING_TTL_SECONDS)
 
+    # Clear out codes that expired without being claimed, so they don't
+    # accumulate (claim only removes an expired code if someone tries it).
+    db.query(DeviceToken).filter(
+        DeviceToken.token_hash.is_(None),
+        DeviceToken.pairing_expires_at < now,
+    ).delete(synchronize_session=False)
+
     row = DeviceToken(
         pairing_code=code,
         pairing_expires_at=expires_at,

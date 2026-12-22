@@ -31,7 +31,20 @@ class Settings(BaseSettings):
     # while this is on — do not set this in any environment that touches real
     # Plaid production data. Flip back to false (or remove from .env) to
     # restore normal login + TOTP flow.
+    #
+    # Only covers the laptop itself. Other devices on the network still have
+    # to log in (the phone app uses its own device token and is unaffected).
     DEV_BYPASS_AUTH: bool = False
+
+    # Treat every device on the private network like the laptop, i.e. let
+    # DEV_BYPASS_AUTH cover them too. That gives anyone on the Wi-Fi full
+    # control, including approving trades when AGENT_TRADING_ARMED is on.
+    TRUST_LAN_CLIENTS: bool = False
+
+    # Extra hostnames (comma-separated) this API may be reached on, e.g. a
+    # Cloudflare Tunnel domain. IPs, localhost and *.local always work; other
+    # names are refused to stop DNS rebinding. See app/request_trust.py.
+    ALLOWED_HOSTS: str = ""
 
     # Demo mode plumbing.
     #

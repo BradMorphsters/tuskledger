@@ -20,12 +20,23 @@ backend/tuskledger_demo.db*
 .env.*.local
 backend/.env
 frontend/.env
+# Patterns without **/ only match the top level, so spell out nested ones.
+**/.env
+**/.env.*
+!**/.env.example
 
 # Encryption keys (decrypts Plaid tokens — leak = total compromise)
 .encryption_key
 .encryption_key.demo
 backend/.encryption_key
 backend/.encryption_key.demo
+**/.encryption_key*
+
+# Runtime state: Robinhood token store, trade log, assistant feedback
+backend/var/
+backend/scripts/
+**/*.db
+**/*.db-*
 
 # User-uploaded statements
 uploads/

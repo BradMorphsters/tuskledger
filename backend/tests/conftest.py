@@ -16,6 +16,23 @@ from app.models import (
 )
 
 
+# Parked tests (see tests/_disabled/README.md): never collect them.
+collect_ignore = ["_disabled"]
+
+
+@pytest.fixture(autouse=True)
+def _login_skipped_by_default():
+    """Most HTTP tests exercise a route, not the login in front of it, so run
+    with DEV_BYPASS_AUTH on unless a test sets it otherwise. Without this the
+    suite only passed when the developer's shell or .env happened to set it."""
+    from app.config import settings
+
+    saved = settings.DEV_BYPASS_AUTH
+    settings.DEV_BYPASS_AUTH = True
+    yield
+    settings.DEV_BYPASS_AUTH = saved
+
+
 @pytest.fixture(scope="function")
 def db():
     """In-memory SQLite database session for each test.
@@ -183,3 +200,21 @@ class Factory:
 def factory(db: Session) -> Factory:
     """Test data factory."""
     return Factory(db)
+
+
+# ─── TestClient identity ────────────────────────────────────────────────
+# Starlette's TestClient claims to be "testclient" calling "http://testserver".
+# The app only trusts the laptop (app/request_trust.py), so make tests look like
+# the laptop's browser by default. Tests about other devices pass their own
+# base_url / client.
+from fastapi.testclient import TestClient  # noqa: E402
+
+_testclient_init = TestClient.__init__
+
+
+def _laptop_testclient_init(self, app, base_url="http://localhost:8000", **kwargs):
+    kwargs.setdefault("client", ("127.0.0.1", 50000))
+    _testclient_init(self, app, base_url, **kwargs)
+
+
+TestClient.__init__ = _laptop_testclient_init

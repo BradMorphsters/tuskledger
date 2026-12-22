@@ -128,3 +128,19 @@ def test_run_startup_backup_skips_when_db_missing(tmp_path, monkeypatch):
     backup_dir = tmp_path / db_backup.BACKUP_DIRNAME
     # Either dir doesn't exist or it's empty — both fine.
     assert not backup_dir.exists() or list(backup_dir.iterdir()) == []
+
+
+def test_prune_never_deletes_todays_backup_because_of_hand_made_copies(tmp_path):
+    """Regression: 14+ `<stem>-pre-import-….db` copies used to count as the
+    "newest" backups, so each new daily backup was pruned immediately."""
+    db_path = tmp_path / "ledger.db"
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    for i in range(20):
+        (backups / f"ledger-pre-import-202601{i:02d}.db").write_bytes(b"")
+    today = backups / f"ledger-{datetime.date.today().isoformat()}.db"
+    today.write_bytes(b"")
+
+    assert db_backup._prune_old_backups(db_path, keep=14) == 0
+    assert today.exists()
+    assert len(list(backups.iterdir())) == 21

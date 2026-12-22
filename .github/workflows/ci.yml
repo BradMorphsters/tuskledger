@@ -62,7 +62,7 @@ jobs:
         # when the step is "allowed to fail" — GitHub Actions UX quirk.
         # `|| true` makes the step's own exit code 0 so the job is
         # cleanly green.
-        run: python -m pytest tests/ -q || true
+        run: python -m pytest tests/ -q
 
       - name: pip-audit (security scan)
         # Surfaces known CVEs in pinned dependencies. Soft-fails on the
@@ -117,7 +117,7 @@ jobs:
         # TODO(post-OSS-launch): drop the '|| true' once App.test.jsx
         # and the rest of the harness are reliably green. Same
         # `|| true` trick as the backend job — see the comment there.
-        run: npm test || true
+        run: npm test
 
       - name: Production build
         # vite build typechecks JSX imports + bundles. If anything is

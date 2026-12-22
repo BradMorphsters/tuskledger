@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_real_db as get_db
 from app.models import User
+from app.request_trust import bypass_applies, is_trusted_client
 from app.services import auth_service
 from app.utils import utcnow
 
@@ -123,6 +124,16 @@ def _clear_session(request: Request) -> None:
     request.session.clear()
 
 
+def _require_laptop_for_setup(request: Request) -> None:
+    """First-run setup creates the owner account, so whoever gets there first
+    owns the app. Only the laptop itself may do it."""
+    if not is_trusted_client(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Set up the login from the computer running Tusk Ledger.",
+        )
+
+
 # ----- Routes -------------------------------------------------------------
 @router.get("/status", response_model=StatusResponse)
 def auth_status(request: Request, db: Session = Depends(get_db)):
@@ -145,7 +156,7 @@ def auth_status(request: Request, db: Session = Depends(get_db)):
             demo_mode=True,
         )
 
-    if settings.DEV_BYPASS_AUTH:
+    if bypass_applies(request):
         user = auth_service.get_user(db)
         _ensure_totp_encrypted(db, user)
         return StatusResponse(
@@ -174,6 +185,7 @@ def auth_status(request: Request, db: Session = Depends(get_db)):
 @router.post("/setup/start", response_model=SetupStartResponse)
 def setup_start(body: SetupStartRequest, request: Request, db: Session = Depends(get_db)):
     """Create the initial user (if none) and return a fresh TOTP secret + QR."""
+    _require_laptop_for_setup(request)
     existing = auth_service.get_user(db)
     if existing and existing.totp_verified:
         raise HTTPException(
@@ -213,6 +225,7 @@ def setup_verify(
     body: SetupVerifyRequest, request: Request, db: Session = Depends(get_db)
 ):
     """Confirm the user can generate a valid TOTP code before locking in MFA."""
+    _require_laptop_for_setup(request)
     user = auth_service.get_user(db)
     if user is None:
         raise HTTPException(status_code=400, detail="Setup has not been started.")

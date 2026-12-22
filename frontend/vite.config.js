@@ -10,12 +10,18 @@ export default defineConfig({
     // here: the launcher, the iOS pairing URL and the browser it opens all
     // assume one web port, so a silent hop just moves the confusion.
     strictPort: true,
-    // host: true binds Vite to 0.0.0.0 so devices on your LAN (your
-    // phone, an iPad, another laptop) can reach the dev server at
-    // your laptop's LAN IP — e.g. http://192.168.1.42:3000. Without
-    // this, Vite only listens on the loopback interface and the phone
-    // gets "connection refused." Production builds aren't affected.
-    host: true,
+    // Loopback only by default. This is a development server: exposing it to
+    // the network has allowed remote code execution on the host
+    // (GHSA-p4f5-76q4-ffq7). The iOS app doesn't use it; it talks to the
+    // backend directly. To open the web UI from a phone browser, start with
+    // TUSKLEDGER_WEB_LAN=true (see MOBILE.md).
+    host: process.env.TUSKLEDGER_WEB_LAN === 'true' ? true : '127.0.0.1',
+    // Nothing may frame the UI; it has one-click trade approval.
+    headers: {
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'",
+      'X-Content-Type-Options': 'nosniff',
+    },
     proxy: {
       '/api': {
         // Backend port comes from TUSKLEDGER_PORT so the whole stack agrees
@@ -26,6 +32,10 @@ export default defineConfig({
         // which surfaced as a login prompt, not as a proxy error.
         target: `http://127.0.0.1:${process.env.TUSKLEDGER_PORT || 8000}`,
         changeOrigin: true,
+        // Tell the backend who the real client is. Without this every
+        // proxied request looks like it came from the laptop itself, and
+        // the backend trusts the laptop (backend/app/request_trust.py).
+        xfwd: true,
       },
     },
   },

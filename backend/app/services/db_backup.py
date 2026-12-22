@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -59,6 +60,15 @@ def _today_backup_path(db_path: Path) -> Path:
     return _backup_dir(db_path) / f"{db_path.stem}-{today}.db"
 
 
+def _owner_only(path: Path) -> None:
+    """chmod 600: a full copy of the ledger shouldn't be readable by other
+    accounts on the machine. Best effort (no-op on Windows)."""
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
 def _online_backup(src: Path, dst: Path) -> None:
     """Copy a SQLite DB file using the online backup API, atomically.
 
@@ -88,6 +98,7 @@ def _online_backup(src: Path, dst: Path) -> None:
             dst_conn.commit()
         finally:
             dst_conn.close()
+        _owner_only(tmp)
         with open(tmp, "rb") as f:
             os.fsync(f.fileno())
         os.replace(tmp, dst)  # atomic publish
@@ -106,11 +117,16 @@ def _prune_old_backups(db_path: Path, keep: int) -> int:
     """Keep only the most recent `keep` backups for this DB. Returns the
     number of files pruned.
 
-    Matches `<dbstem>-*.db` so a stray file in the backups dir (e.g. an
-    older naming scheme, or a backup of a different DB) is left alone.
+    Only files named exactly `<dbstem>-YYYY-MM-DD.db` count. A looser
+    `<dbstem>-*.db` glob also matched hand-made copies such as
+    `<dbstem>-pre-import-….db`, which sort AFTER every dated file; once 14
+    of those existed, each new daily backup was the "oldest" and was deleted
+    right after it was written.
     """
-    pattern = f"{db_path.stem}-*.db"
-    files = sorted(_backup_dir(db_path).glob(pattern))  # lexical sort = chronological for ISO dates
+    daily = re.compile(re.escape(db_path.stem) + r"-\d{4}-\d{2}-\d{2}\.db")
+    files = sorted(  # lexical sort = chronological for ISO dates
+        p for p in _backup_dir(db_path).iterdir() if daily.fullmatch(p.name)
+    )
     if len(files) <= keep:
         return 0
     to_remove = files[: len(files) - keep]
@@ -139,6 +155,11 @@ def run_startup_backup() -> None:
             return  # non-SQLite — skip silently
         if not db_path.exists():
             return  # fresh install, nothing to back up yet
+
+        # Also covers files made before this existed, or by hand.
+        _owner_only(db_path)
+        for old in _backup_dir(db_path).glob("*.db*"):
+            _owner_only(old)
 
         target = _today_backup_path(db_path)
         if target.exists():

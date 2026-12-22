@@ -44,8 +44,11 @@ the auth gate is misconfigured the phone can't mutate state.
 
 ## Stage 1 — LAN-only access (works today, no Cloudflare)
 
-This is what `vite.config.js`'s `host: true` already enables. Use this when
-you're on your home WiFi.
+Use this when you're on your home WiFi. The web UI listens on the laptop only
+unless you opt in, and a phone browser has to log in even when
+`DEV_BYPASS_AUTH=true` (that setting covers the laptop itself). Set
+`DEV_BYPASS_AUTH=false` once and create the login on the laptop first. The
+native iOS app needs none of this; it uses its own paired token.
 
 1. **Find your laptop's LAN IP:**
    ```
@@ -57,10 +60,10 @@ you're on your home WiFi.
 2. **Make sure both servers are running:**
    ```
    # In one terminal
-   cd backend && uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+   cd backend && uvicorn app.main:app --reload --port 8000
 
    # In another
-   cd frontend && npm run dev
+   cd frontend && TUSKLEDGER_WEB_LAN=true npm run dev
    ```
 
 3. **On the phone**, open Safari to:
@@ -126,6 +129,16 @@ ingress:
   # Catch-all is required by the cloudflared schema
   - service: http_status:404
 ```
+
+Then allow that hostname, or the app will refuse it. In `backend/.env`:
+
+```
+ALLOWED_HOSTS=tusk.<your-domain>
+```
+
+and in `frontend/vite.config.js`, add `allowedHosts: ['tusk.<your-domain>']`
+under `server`. Requests through the tunnel need the Tusk Ledger login as well
+as Cloudflare Access.
 
 ### 2d. Point DNS at the tunnel
 

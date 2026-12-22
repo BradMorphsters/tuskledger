@@ -21,12 +21,13 @@ import logging
 import threading
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
 from app.models import PlaidItem
+from app.request_trust import is_trusted_client
 from app.services.plaid_service import get_plaid_client
 from app.services.sync_service import sync_single_item
 
@@ -171,20 +172,31 @@ def _fetch_plaid_public_key(kid: str) -> str:
 
 
 # ─── Event dispatch ─────────────────────────────────────────────
+async def _raw_body(request: Request) -> bytes:
+    """The request body exactly as sent. Declaring the parameter as
+    `Body(bytes)` made FastAPI parse Plaid's JSON first and then reject it
+    (422: not bytes), so no real webhook ever reached the handler."""
+    return await request.body()
+
+
 @router.post("/plaid")
 def plaid_webhook(
     request: Request,
-    body_bytes: bytes = Body(default=b"", media_type="application/json"),
+    body_bytes: bytes = Depends(_raw_body),
     db: Session = Depends(get_db),
 ):
     # This handler is intentionally a plain `def`, not `async def`. It calls
     # the synchronous, seconds-long sync_single_item; on the event loop that
     # would freeze every other request until the Plaid round-trips finish.
     # As a sync endpoint FastAPI runs it in its threadpool instead, so the
-    # loop stays responsive. We take the raw body via `Body(bytes)` (rather
-    # than `await request.body()`, which isn't available in a sync handler)
-    # so signature verification still hashes the exact bytes Plaid sent.
-    if settings.PLAID_WEBHOOK_VERIFY:
+    # loop stays responsive. The raw body comes from the async `_raw_body`
+    # dependency (a sync handler can't `await request.body()` itself), so
+    # signature verification still hashes the exact bytes Plaid sent.
+    # Real Plaid webhooks always arrive from outside, so in production an
+    # outside caller must present a valid signature whatever the flag says.
+    if settings.PLAID_WEBHOOK_VERIFY or (
+        settings.PLAID_ENV == "production" and not is_trusted_client(request)
+    ):
         _verify_plaid_signature(body_bytes, request.headers.get("Plaid-Verification"))
 
     try:

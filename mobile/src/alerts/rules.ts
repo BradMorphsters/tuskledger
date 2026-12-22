@@ -15,7 +15,12 @@
  *
  * Rules
  *   bill-due        a mirrored bill is due today or tomorrow (or overdue)
- *   budget-tier     a budget line crossed 80% or 100% of its limit
+ *                   and has something to pay, or an unknown amount,
+ *                   unless the laptop has seen it settled
+ *   budget-tier     a budget line crossed 80% or 100% of its limit (the
+ *                   same tiers colour the bars: spending/breakdown.ts)
+ *   pace            spending is well above the usual for this day of the month
+ *                   (the "Needs attention" rule), at most once a month
  *   large-charge    an unusually large charge appeared this week (the
  *                   laptop's own detection via the weekly digest — we
  *                   don't re-derive the statistic on the phone)
@@ -25,7 +30,17 @@
  *
  * Nothing here has side effects and nothing formats real balances into
  * the notification body beyond the specific amounts the rule is about.
+ *
+ * With "Hide amounts" on even those stay out, because a notification sits
+ * on the lock screen: the same alerts, in words without figures. Keys do
+ * not depend on the setting, so changing it announces nothing twice.
  */
+
+import { billIsSettled } from '../docs/logic';
+import type { BillPayment } from '../docs/types';
+import type { SpendingPace } from '../db/pace';
+import { spendingAhead } from '../home/attention';
+import { budgetState } from '../spending/breakdown';
 
 export interface AlertInputBill {
   id: string;
@@ -34,6 +49,8 @@ export interface AlertInputBill {
   due_date: string; // YYYY-MM-DD
   days_until: number;
   amount: number | null;
+  /** From billPayment(), which checks the due date. Null = no information. */
+  payment?: BillPayment | null;
 }
 
 export interface AlertInputBudgetRow {
@@ -64,13 +81,14 @@ export interface AlertInputs {
   bills: AlertInputBill[];
   /** Current-month budget lines with spent computed locally. */
   budget: { month: number; year: number; rows: AlertInputBudgetRow[] } | null;
+  pace: Pick<SpendingPace, 'delta' | 'pct' | 'today' | 'baselineWindow'> | null;
   largeTransactions: AlertInputLargeTxn[];
   priceHikes: AlertInputPriceHike[];
   /** week_end of the cached digest, if any (YYYY-MM-DD). */
   digestWeekEnd: string | null;
 }
 
-export type AlertKind = 'bill-due' | 'budget-tier' | 'large-charge' | 'price-hike' | 'digest-ready';
+export type AlertKind = 'bill-due' | 'budget-tier' | 'pace' | 'large-charge' | 'price-hike' | 'digest-ready';
 
 export interface Alert {
   key: string;
@@ -94,22 +112,28 @@ function kindLabel(kind: string): string {
   return kind === 'mortgage' ? 'Mortgage' : kind === 'credit_card' ? 'Card payment' : 'Bill';
 }
 
-export function buildAlerts(input: AlertInputs): Alert[] {
+/** `hideAmounts`: no dollar figures, percentages or other quantities. */
+export function buildAlerts(input: AlertInputs, hideAmounts: boolean): Alert[] {
   const out: Alert[] = [];
 
   // ── Bills: overdue, due today, due tomorrow ──────────────────────
   for (const b of input.bills) {
     if (b.days_until > 1) continue;
-    const amt = b.amount != null ? ` · ${money(b.amount)}` : '';
+    if (b.amount != null && b.amount <= 0) continue; // as billIsOwed() on Home
+    if (billIsSettled(b.payment ?? null)) continue;
+    const amt = b.amount != null && !hideAmounts ? ` · ${money(b.amount)}` : '';
+    // Without a payment on record it may still have been paid (as on Home).
+    const partly = b.payment?.status === 'partial';
+    const check = b.days_until < 0 ? (partly ? ' · partly paid' : ' · check it was paid') : '';
     let title: string;
-    if (b.days_until < 0) title = `${kindLabel(b.kind)} overdue`;
+    if (b.days_until < 0) title = `${kindLabel(b.kind)} ${partly ? 'overdue' : 'due date passed'}`;
     else if (b.days_until === 0) title = `${kindLabel(b.kind)} due today`;
     else title = `${kindLabel(b.kind)} due tomorrow`;
     out.push({
       key: `bill:${b.id}:${b.due_date}:${b.days_until < 0 ? 'overdue' : b.days_until}`,
       kind: 'bill-due',
       title,
-      body: `${b.account_name}${amt}`,
+      body: `${b.account_name}${amt}${check}`,
     });
   }
 
@@ -118,23 +142,46 @@ export function buildAlerts(input: AlertInputs): Alert[] {
     const { month, year, rows } = input.budget;
     for (const r of rows) {
       if (r.limit_amount <= 0) continue;
-      const pct = r.spent / r.limit_amount;
-      if (pct >= 1) {
+      const state = budgetState(r.spent, r.limit_amount);
+      const over = state === 'over';
+      if (over || state === 'limit') {
         out.push({
           key: `budget:${year}-${month}:${r.category}:100`,
           kind: 'budget-tier',
-          title: `${r.category} budget spent`,
-          body: `${money(r.spent)} of ${money(r.limit_amount)} — ${money(r.spent - r.limit_amount)} over.`,
+          title: over ? `${r.category} is over budget` : `${r.category} budget spent`,
+          body: hideAmounts
+            ? `${over ? 'Past its limit' : 'Nothing is left'} for this month. See Budgets on Home.`
+            : over
+              ? `${money(r.spent)} of ${money(r.limit_amount)} — ${money(r.spent - r.limit_amount)} over.`
+              : `All ${money(r.limit_amount)} used, nothing left this month.`,
         });
-      } else if (pct >= 0.8) {
+      } else if (state === 'close') {
         out.push({
           key: `budget:${year}-${month}:${r.category}:80`,
           kind: 'budget-tier',
-          title: `${r.category} at ${Math.round(pct * 100)}% of budget`,
-          body: `${money(r.limit_amount - r.spent)} left this month.`,
+          title: hideAmounts
+            ? `${r.category} is close to its budget`
+            // Rounded down: 99.6% isn't all of it yet.
+            : `${r.category} at ${Math.floor((r.spent / r.limit_amount) * 100 + 1e-9)}% of budget`,
+          body: hideAmounts
+            ? 'Not much is left for this month. See Budgets on Home.'
+            : `${money(r.limit_amount - r.spent)} left this month.`,
         });
       }
     }
+  }
+
+  // ── Spending pace ───────────────────────────────────────────────
+  if (input.pace && spendingAhead(input.pace)) {
+    const { delta, pct, baselineWindow } = input.pace;
+    out.push({
+      key: `pace:${input.today.slice(0, 7)}`,
+      kind: 'pace',
+      title: 'Spending above usual pace',
+      body: hideAmounts
+        ? 'Ahead of your usual for this point in the month. See Spending pace on Home.'
+        : `${money(delta)} (${Math.round(pct ?? 0)}%) over your ${baselineWindow}-month average for this day.`,
+    });
   }
 
   // ── Unusually large charges (laptop-detected) ───────────────────
@@ -143,7 +190,9 @@ export function buildAlerts(input: AlertInputs): Alert[] {
       key: `large:${t.merchant}:${t.date}:${t.amount}`,
       kind: 'large-charge',
       title: `Unusually large charge at ${t.merchant}`,
-      body: `${money(t.amount)} · usually about ${money(t.typical_amount)}.`,
+      body: hideAmounts
+        ? 'Well above what you usually pay there. See your week in review on Home.'
+        : `${money(t.amount)} · usually about ${money(t.typical_amount)}.`,
     });
   }
 
@@ -153,7 +202,9 @@ export function buildAlerts(input: AlertInputs): Alert[] {
       key: `hike:${p.merchant}:${p.latest_amount}`,
       kind: 'price-hike',
       title: `${p.merchant} charged more than usual`,
-      body: `${money(p.latest_amount)}, up ${Math.round(p.delta_pct)}% from about ${money(p.typical_amount)}. Possible price hike.`,
+      body: hideAmounts
+        ? 'Possible price hike. See your week in review on Home.'
+        : `${money(p.latest_amount)}, up ${Math.round(p.delta_pct)}% from about ${money(p.typical_amount)}. Possible price hike.`,
     });
   }
 
@@ -163,7 +214,7 @@ export function buildAlerts(input: AlertInputs): Alert[] {
       key: `digest:${input.digestWeekEnd}`,
       kind: 'digest-ready',
       title: 'Your week in review is ready',
-      body: 'Spending, income, upcoming bills and anything worth a look — on the Dashboard.',
+      body: 'Spending, income, upcoming bills and anything worth a look — on Home.',
     });
   }
 

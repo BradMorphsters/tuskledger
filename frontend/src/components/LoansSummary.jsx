@@ -19,21 +19,9 @@ import { getLoansSummary } from '../api/client'
  *    Any loan (typically a low-rate mortgage) can be left out of the plan.
  *  - Per-loan breakdown table.
  *
- * All math is done by the backend (/api/loans/summary).
+ * All math is done by the backend (/api/loans/summary). `extra` and `exclude`
+ * belong to the page, which saves them; onPlanChange({extra} | {exclude}).
  */
-
-const EXTRA_KEY = 'tuskledger.loanPlan.extra.v1'
-const EXCLUDE_KEY = 'tuskledger.loanPlan.exclude.v1'
-
-function readLocal(key, fallback) {
-  try {
-    const v = localStorage.getItem(key)
-    return v == null ? fallback : JSON.parse(v)
-  } catch { return fallback }
-}
-function writeLocal(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* private mode */ }
-}
 
 const usd0 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
 export const money = (n) => usd0.format(n || 0)
@@ -265,12 +253,10 @@ const PLAN_HINT = {
 }
 const PLAN_COLOR = { current: 'var(--text-muted)', avalanche: 'var(--accent-blue)', snowball: 'var(--accent-purple)' }
 
-export default function LoansSummary({ overrides = {}, needsOverride = () => false, onSelectLoan }) {
-  const [extra, setExtra] = useState(() => Number(readLocal(EXTRA_KEY, 0)) || 0)
-  const [exclude, setExclude] = useState(() => {
-    const v = readLocal(EXCLUDE_KEY, [])
-    return Array.isArray(v) ? v : []
-  })
+export default function LoansSummary({
+  overrides = {}, needsOverride = () => false, onSelectLoan,
+  extra = 0, exclude = [], onPlanChange = () => {},
+}) {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -293,11 +279,11 @@ export default function LoansSummary({ overrides = {}, needsOverride = () => fal
 
   const updateExtra = (v) => {
     const n = Math.max(0, Math.min(100000, Number(v) || 0))
-    setExtra(n); writeLocal(EXTRA_KEY, n)
+    onPlanChange({ extra: n })
   }
   const toggleExclude = (id) => {
     const next = exclude.includes(id) ? exclude.filter(x => x !== id) : [...exclude, id]
-    setExclude(next); writeLocal(EXCLUDE_KEY, next)
+    onPlanChange({ exclude: next })
   }
 
   if (!data && loading) {

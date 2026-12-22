@@ -16,6 +16,7 @@
  * accented scan frame, styled manual form).
  */
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import { StatusBar } from 'expo-status-bar';
 import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -33,7 +34,15 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { fetchManifest, pairClaim, probeHost } from '../sync/api';
 import { syncNow } from '../sync/manager';
 import { savePairedHost, saveToken } from '../sync/storage';
-import { colors, layout, radius, space, type } from '../theme';
+import {
+  darkColors,
+  layout,
+  makeStyles,
+  maxDisplayFontScale,
+  radius,
+  space,
+  useTheme,
+} from '../theme';
 
 interface ParsedPayload {
   host: string;
@@ -69,12 +78,14 @@ interface Props {
 
 /** Brand mark — tusk + wordmark, shared by every pairing state. */
 function BrandMark() {
+  const { colors, type } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.brand}>
       <View style={styles.brandBadge}>
         <Text style={styles.brandEmoji}>🐘</Text>
       </View>
-      <Text style={styles.wordmark}>
+      <Text style={styles.wordmark} maxFontSizeMultiplier={maxDisplayFontScale}>
         Tusk <Text style={{ color: colors.accent }}>Ledger</Text>
       </Text>
       <Text style={[type.small, { marginTop: space(1) }]}>
@@ -85,6 +96,8 @@ function BrandMark() {
 }
 
 export default function PairingScreen({ onPaired }: Props) {
+  const { colors, type, scheme } = useTheme();
+  const styles = useStyles();
   const [permission, requestPermission] = useCameraPermissions();
   const [mode, setMode] = useState<'scan' | 'manual'>('scan');
   const [busy, setBusy] = useState(false);
@@ -178,7 +191,7 @@ export default function PairingScreen({ onPaired }: Props) {
         <SafeAreaView style={styles.container}>
           <ScrollView contentContainerStyle={styles.padBig}>
             <BrandMark />
-            <Text style={[type.h1, { marginTop: space(8) }]}>
+            <Text style={[type.h1, { marginTop: space(8) }]} maxFontSizeMultiplier={maxDisplayFontScale}>
               Pair this phone
             </Text>
             <Text style={[type.body, styles.muted, { marginTop: space(2) }]}>
@@ -213,14 +226,17 @@ export default function PairingScreen({ onPaired }: Props) {
     }
     return (
       <View style={styles.container}>
+        {/* The camera overlay is a dark scrim in both schemes, so its
+            white / bright-gold colours are fixed on purpose. */}
+        <StatusBar style="light" />
         <CameraView
           style={StyleSheet.absoluteFill}
           barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
           onBarcodeScanned={busy ? undefined : (e) => onScan(e.data)}
         />
         <SafeAreaView style={[styles.scanOverlay, { pointerEvents: 'box-none' }]}>
-          <Text style={styles.scanWordmark}>
-            Tusk <Text style={{ color: colors.accent }}>Ledger</Text>
+          <Text style={styles.scanWordmark} maxFontSizeMultiplier={maxDisplayFontScale}>
+            Tusk <Text style={{ color: darkColors.accent }}>Ledger</Text>
           </Text>
           {/* Scan frame: transparent center, gold corner accents. */}
           <View style={styles.scanFrame}>
@@ -263,7 +279,7 @@ export default function PairingScreen({ onPaired }: Props) {
       <SafeAreaView style={styles.container}>
         <ScrollView contentContainerStyle={styles.padBig}>
           <BrandMark />
-          <Text style={[type.h1, { marginTop: space(8) }]}>Pair manually</Text>
+          <Text style={[type.h1, { marginTop: space(8) }]} maxFontSizeMultiplier={maxDisplayFontScale}>Pair manually</Text>
           <Text style={[type.body, styles.muted, { marginTop: space(2) }]}>
             On your laptop, open Tusk Ledger → Settings → Pair phone, and
             type what's shown here.
@@ -279,6 +295,7 @@ export default function PairingScreen({ onPaired }: Props) {
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
+            keyboardAppearance={scheme}
             accessibilityLabel="Laptop address"
           />
 
@@ -290,6 +307,7 @@ export default function PairingScreen({ onPaired }: Props) {
             placeholderTextColor={colors.textFaint}
             style={[styles.input, styles.codeInput]}
             autoCapitalize="characters"
+            keyboardAppearance={scheme}
             autoCorrect={false}
             accessibilityLabel="Pairing code"
           />
@@ -328,6 +346,8 @@ export default function PairingScreen({ onPaired }: Props) {
 }
 
 function Steps({ steps }: { steps: string[] }) {
+  const { type } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.steps}>
       {steps.map((s, i) => (
@@ -353,7 +373,7 @@ function deviceLabel(): string {
 const CORNER = 30;
 const CORNER_W = 3.5;
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors, type }) => ({
   container: { flex: 1, backgroundColor: colors.bg },
   center: {
     flex: 1, alignItems: 'center', justifyContent: 'center',
@@ -463,7 +483,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     width: CORNER,
     height: CORNER,
-    borderColor: colors.accent,
+    borderColor: darkColors.accent,
   },
   cornerTL: {
     top: 0, left: 0,
@@ -489,4 +509,4 @@ const styles = StyleSheet.create({
     position: 'absolute', bottom: space(20),
     alignItems: 'center',
   },
-});
+}));

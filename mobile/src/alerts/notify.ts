@@ -4,8 +4,9 @@
  * Why a wrapper: the native module is absent in Expo Go and in any
  * build made before the dependency was added, and we never want a
  * missing module to break sync. Every export here degrades to a no-op
- * (returning `false`) when the module can't be loaded, and the import is
- * lazy so the failure happens at first use rather than at bundle time.
+ * (returning `false`) when the module can't be loaded. The native module
+ * is probed before the lazy import because try/catch alone can't catch a
+ * package that throws while loading (see haptics.ts).
  *
  * Local only: nothing here talks to APNs or any server. That is also why
  * app.json lists plugins/withoutPushEntitlement.js: prebuild auto-applies
@@ -16,6 +17,8 @@
  * notification immediately (trigger: null). No device token leaves the
  * phone, which keeps the "your data stays on your home network" promise.
  */
+import { requireOptionalNativeModule } from 'expo';
+
 type NotificationsModule = typeof import('expo-notifications');
 
 let mod: NotificationsModule | null | undefined;
@@ -23,6 +26,7 @@ let mod: NotificationsModule | null | undefined;
 async function load(): Promise<NotificationsModule | null> {
   if (mod !== undefined) return mod;
   try {
+    if (!requireOptionalNativeModule('ExpoNotificationsHandlerModule')) return (mod = null);
     mod = (await import('expo-notifications')) as NotificationsModule;
     // Show alerts even while the app is in the foreground (default iOS
     // behaviour is to suppress them when the app is active).

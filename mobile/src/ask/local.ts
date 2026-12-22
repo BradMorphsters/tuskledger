@@ -26,6 +26,7 @@
 import { getDb } from '../db/sqlite';
 import { budgetProgress, netWorth, upcomingBills } from '../db/queries';
 import { useInsightsStore } from '../insights/store';
+import { budgetState } from '../spending/breakdown';
 import { formatCurrency, formatDate } from '../theme';
 import type { LocalIntent, Period } from './intent';
 
@@ -473,7 +474,7 @@ async function budget(category: string | null): Promise<LocalAnswer> {
     };
   }
   const over = bp.rows.filter((r) => r.pct > 1);
-  const near = bp.rows.filter((r) => r.pct > 0.8 && r.pct <= 1);
+  const near = bp.rows.filter((r) => ['close', 'limit'].includes(budgetState(r.spent, r.limit_amount)));
   const totalLimit = bp.total_limit ?? bp.rows.reduce((s, r) => s + r.limit_amount, 0);
   const left = totalLimit - bp.total_spent;
   const status = over.length ? `Over on ${over.map((r) => r.category).join(', ')}.` : near.length ? `Close on ${near.map((r) => r.category).join(', ')}; the rest is on track.` : 'Every category is on track.';

@@ -509,11 +509,17 @@ def test_average_and_duplicates(factory):
     assert "duplicate" in dup["answer"].lower() and "$40" in dup["answer"]
 
 
-def test_capital_loss_carryover_math(db, monkeypatch):
+def test_capital_loss_carryover_math(factory):
     # $5,000 realized loss → $3,000 deductible this year, $2,000 carries forward.
-    monkeypatch.setattr("app.services.trading_tax.compute_realized_pnl",
-                        lambda *a, **k: {"net_realized": -5000.0, "wash_sale_disallowed": 0.0})
-    r = ret.trading_tax(db, None, None, "this year", "how much capital loss carries forward")
+    from app.models import InvestmentTransaction
+    acct = factory.account(name="Brokerage", type="investment", subtype="brokerage")
+    for kind, month, price in (("buy", 2, 100.0), ("sell", 5, 50.0)):
+        factory.db.add(InvestmentTransaction(
+            plaid_investment_transaction_id=kind, account_id=acct.id, plaid_security_id="AAA",
+            date=datetime.date(TODAY.year, month, 3), name=kind, type=kind, quantity=100, price=price,
+            amount=100 * price if kind == "buy" else -100 * price))
+    factory.commit()
+    r = ret.answer(factory.db, "how much capital loss carries forward", today=TODAY)
     assert "$2,000" in r["answer"] and "$3,000" in r["answer"]
 
 

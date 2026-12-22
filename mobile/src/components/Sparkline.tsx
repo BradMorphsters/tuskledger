@@ -1,6 +1,8 @@
 /**
  * Sparkline — pure-RN area chart for glance-level trends.
  *
+ * UNUSED since the net-worth hero moved to charts/LineChart; safe to delete.
+ *
  * No SVG dependency: the series is resampled to N columns; each column
  * draws a 2px "line cap" at the value height with a soft two-band fill
  * fading toward the baseline underneath. At 60+ columns the caps read
@@ -11,7 +13,7 @@
  * red otherwise. Pass `color` to override.
  */
 import { StyleSheet, View, ViewStyle } from 'react-native';
-import { colors } from '../theme';
+import { useTheme } from '../theme';
 
 interface Props {
   data: number[];
@@ -28,6 +30,7 @@ export default function Sparkline({
   color,
   style,
 }: Props) {
+  const { colors } = useTheme();
   if (data.length < 2) return null;
 
   const resampled = resample(data, columns);

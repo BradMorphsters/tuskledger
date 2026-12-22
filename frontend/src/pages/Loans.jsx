@@ -12,6 +12,8 @@ import {
 import { useLatestRequest } from '../hooks/useLatestRequest'
 import { SkeletonPage } from '../components/Skeleton'
 import LoansSummary from '../components/LoansSummary'
+import { usePlanInputs } from '../hooks/usePlanInputs'
+import { loadJSON, saveJSON } from '../lib/storage'
 
 /**
  * Loans page — amortization timeline + extra-payment what-if calculator
@@ -27,10 +29,13 @@ import LoansSummary from '../components/LoansSummary'
  *      months saved, total interest saved.
  *
  * For loans without MortgageDetail (auto, manual liability) the user
- * provides rate + payment via inline override fields. State persists
- * to localStorage per loan so they don't have to re-enter every visit.
+ * provides rate + payment via inline override fields. Those, the extra
+ * payment and the loans left out of the plan are kept on the server, with a
+ * copy in localStorage (see hooks/usePlanInputs).
  */
 const OVERRIDES_KEY = 'tuskledger.loanOverrides.v1'
+const EXTRA_KEY = 'tuskledger.loanPlan.extra.v1'
+const EXCLUDE_KEY = 'tuskledger.loanPlan.exclude.v1'
 
 // 0-decimal formatter for loan tiles — whole dollars read better in amortization context
 function fmtRounded(n) {
@@ -39,12 +44,42 @@ function fmtRounded(n) {
   }).format(n || 0)
 }
 
-function loadOverrides() {
-  try { return JSON.parse(localStorage.getItem(OVERRIDES_KEY) || '{}') }
-  catch { return {} }
+// {overrides: {loanId: {rate, payment}}, extra: $/month, exclude: [loanId]}
+// Exported for unit tests, like the two below.
+export function loadPlan() {
+  const overrides = loadJSON(OVERRIDES_KEY)
+  const exclude = loadJSON(EXCLUDE_KEY)
+  return {
+    overrides: overrides && typeof overrides === 'object' ? overrides : {},
+    extra: Number(loadJSON(EXTRA_KEY)) || 0,
+    exclude: Array.isArray(exclude) ? exclude : [],
+  }
 }
-function saveOverrides(o) {
-  localStorage.setItem(OVERRIDES_KEY, JSON.stringify(o))
+function storePlan(plan) {
+  saveJSON(OVERRIDES_KEY, plan.overrides)
+  saveJSON(EXTRA_KEY, plan.extra)
+  saveJSON(EXCLUDE_KEY, plan.exclude)
+}
+
+// Leaves out what the server would refuse and the page can't use anyway:
+// unknown ids, emptied boxes and numbers outside the loan tools' limits.
+export function planToServer({ overrides, extra, exclude }) {
+  const isLoanId = id => /^(acct|liab)-\d+$/.test(id)
+  const within = (v, max) => v !== '' && v != null && Number(v) >= 0 && Number(v) <= max
+  const clean = {}
+  for (const [id, o] of Object.entries(overrides)) {
+    if (!isLoanId(id) || !o) continue
+    const kept = {}
+    if (within(o.rate, 0.30)) kept.rate = Number(o.rate)
+    if (within(o.payment, 50000)) kept.payment = Number(o.payment)
+    if (Object.keys(kept).length) clean[id] = kept
+  }
+  return { overrides: clean, extra: Math.max(0, Math.min(100000, Number(extra) || 0)), exclude: exclude.filter(isLoanId) }
+}
+
+export function isDefaultPlan(plan) {
+  const p = planToServer(plan)
+  return !Object.keys(p.overrides).length && !p.extra && !p.exclude.length
 }
 
 // Exported for unit tests (also used internally below).
@@ -66,6 +101,13 @@ export function hasStoredTerms(loan) {
   return !!loan && loan.source === 'liability' && loan.interest_rate != null && loan.monthly_payment != null
 }
 
+// What a loan still costs: its balance, or that it is paid off (with any
+// overpayment the lender owes back). Exported for tests.
+export function balanceLabel(loan) {
+  if (loan.balance > 0) return fmtRounded(loan.balance)
+  return loan.credit_balance > 0 ? `Paid off · ${fmtRounded(loan.credit_balance)} credit` : 'Paid off'
+}
+
 // Exported for unit tests + reuse by panels that need to detect HELOCs.
 export function isHelocSubtype(subtype) {
   if (!subtype) return false
@@ -77,7 +119,14 @@ export default function Loans() {
   const [loans, setLoans] = useState([])
   const [loading, setLoading] = useState(true)
   const [selectedId, setSelectedId] = useState(null)
-  const [overrides, setOverrides] = useState(loadOverrides)
+  const [plan, setPlan] = usePlanInputs('loans', {
+    initial: loadPlan,
+    persist: storePlan,
+    toServer: planToServer,
+    fromServer: saved => ({ overrides: {}, extra: 0, exclude: [], ...saved }),
+    isDefault: isDefaultPlan,
+  })
+  const { overrides } = plan
 
   useEffect(() => {
     getLoans()
@@ -90,11 +139,9 @@ export default function Loans() {
       .finally(() => setLoading(false))
   }, [])
 
-  const setOverride = (loanId, key, value) => {
-    const next = { ...overrides, [loanId]: { ...overrides[loanId], [key]: value } }
-    setOverrides(next)
-    saveOverrides(next)
-  }
+  const setOverride = (loanId, key, value) => setPlan(p => ({
+    ...p, overrides: { ...p.overrides, [loanId]: { ...p.overrides[loanId], [key]: value } },
+  }))
 
   if (loading) {
     return (
@@ -120,6 +167,9 @@ export default function Loans() {
 
       <LoansSummary
         overrides={overrides}
+        extra={plan.extra}
+        exclude={plan.exclude}
+        onPlanChange={change => setPlan(p => ({ ...p, ...change }))}
         needsOverride={id => { const l = loans.find(x => x.id === id); return !!l && !l.has_mortgage_detail && !hasStoredTerms(l) }}
         onSelectLoan={id => {
           setSelectedId(id)
@@ -170,7 +220,7 @@ export default function Loans() {
                 <div style={{ flex: 1 }}>
                   <div style={{ fontSize: 13, fontWeight: 600 }}>{loan.name}</div>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    {fmtRounded(loan.balance)}
+                    {balanceLabel(loan)}
                     {loan.months_remaining != null && ` · ${loan.months_remaining} mo left`}
                   </div>
                 </div>
@@ -251,7 +301,7 @@ function LoanDetail({ loan, override, setOverride }) {
         <div>
           <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>{loan.name}</h2>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-            Balance: {fmtRounded(loan.balance)}
+            Balance: {balanceLabel(loan)}
             {loan.interest_rate != null && ` · ${loan.tranche_count ? 'Avg rate' : 'Rate'} ${(loan.interest_rate * 100).toFixed(3)}%`}
             {loan.monthly_payment != null && ` · P+I ${fmtRounded(loan.monthly_payment)}/mo`}
             {loan.escrow_monthly > 0 && ` + ${fmtRounded(loan.escrow_monthly)} escrow`}

@@ -6,6 +6,121 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
 
 ## [Unreleased]
 
+### Fixed — net worth and overpaid debts
+- **An overpaid loan or card counts as a credit.** The Net Worth page, the
+  Dashboard and the daily snapshot used to add the overpayment to what is
+  owed. The Net Worth page now marks it "credit".
+- **Paying down debt no longer looks like a loss.** "Recent movement" on the
+  Net Worth page, and Ask Tusk's answer about how net worth changed, added
+  loan and card balances instead of subtracting them.
+
+### Fixed — Ask Tusk's realized gains, and saved planning answers
+- **Ask Tusk answers questions about realized gains, wash sales and loss
+  carryover again**, with the Trading Tax page's own figures. It used to say
+  it couldn't compute them, always.
+- **A planning answer that can't be saved says so.** Retirement, Trading Tax
+  and Loans used to keep quiet when a value was out of range.
+- **Those answers are in the daily backup now**, beside the database's own
+  copy, as `backups/<name>-<date>.plan-inputs.json`.
+
+### Fixed — tax, loans and closed accounts
+- **Trading Tax counts taxable accounts only.** Sales inside a 401(k), IRA or
+  HSA no longer add to realized gains, the tax estimate, open positions or the
+  Form 8949 export. The page says how many accounts it left out, and picking
+  one shows its sales marked "not taxed". A purchase in an IRA still counts
+  toward wash sales. An account with no tax type set is recognised from the
+  bank's own label (IRA, 401(k), HSA…).
+- **An overpaid loan is paid off, with a credit.** It used to show the
+  overpayment as money owed.
+- **Closed accounts** no longer count in the Investments total or in the cash
+  the forecast and bill calendar start from.
+
+### Added — your planning answers are saved on the laptop
+- **The Retirement form, Trading Tax rates and Loans what-ifs** (typed rates
+  and payments, extra payment, loans left out) are now saved by the app
+  instead of only in one browser. Open each page once and the answers already
+  in that browser move over. The phone's Retirement, Loans and Tax watch pages
+  use them after the next sync. They are kept in `backend/var/plan_inputs/`
+  (`PLAN_INPUTS_DIR` to move it), outside the database.
+- **The phone's loan planner data** gained the current plan with $100, $250 or
+  $500 more a month and a balance curve for every scenario. A loan that is
+  never paid off no longer gets a made-up date.
+
+### Added — iPhone app 0.3.0: four tabs, light theme, real charts, app lock, hidden amounts
+- **Four tabs: Home, Spending, Wealth, Ask.** Each keeps its own place, with
+  swipe-back inside it. Settings is the gear on Home.
+- **Home** opens with net worth over 1 month, 3 months or a year, then a
+  "Needs attention" list: bills due within three days, categories over
+  budget, spending ahead of pace, accounts that stopped updating, unusual
+  charges. Each row opens what it is about.
+- **Spending** shows any month: the total against the month before and the
+  3-month average, a category ring, budgets, six months of bars and top
+  merchants. New **category** and **merchant** pages add a year of bars and
+  every transaction; a merchant page points out charges that look recurring.
+- **Wealth** has net worth, assets or liabilities over time, every account,
+  investments and debt. New **holding** pages show one security across all
+  the accounts that hold it.
+- **Nine more pages from the laptop, under "More"** at the foot of Spending
+  and Wealth. All are read-only and open offline from the last sync.
+  - **Recurring**: what your bills and subscriptions cost a month, what is due
+    in the next seven days, price changes, and what looks stopped.
+  - **Cash flow**: your projected balance for 60 days with its lowest point,
+    and a month calendar of what happened and what is expected.
+  - **Paychecks**: the next payday, each earner's schedule, and a year of
+    months with the extra-paycheck ones marked.
+  - **Loans**: payoff dates and interest left, a page for each loan, and the
+    current, avalanche and snowball plans with $100, $250 or $500 more a month.
+  - **Goals**: progress, pace, and what it takes to arrive on time.
+  - **Retirement**: the projection from your answers on the laptop's page, or
+    an example from the standard starting assumptions, labelled as such.
+  - **Performance**: portfolio value over time and unrealized gain by account.
+  - **Tax watch**: realized gains, a tax estimate, and open
+    wash-sale windows.
+  - **Research**: the alerts from your active research file.
+- **Bills know when they were paid.** Once the laptop has seen a payment for
+  the current statement, Home marks the bill paid and stops warning about it,
+  and so do alerts. With no payment on record, a past date now reads "due date
+  passed", not "overdue".
+- **Accounts** on Wealth have a small line showing their recent balance.
+- **Transactions** has one Filters sheet (dates, type, amount, several
+  accounts or categories), removable chips, and a count and net for
+  everything that matches.
+- **Light and dark themes.** The app follows iOS, or pick one under
+  Settings → Appearance.
+- **Charts you can touch.** Drag along the net-worth line to read any day's
+  value and how it compares with now. Investments shows its allocation as a
+  donut with a tappable legend, and the spending-pace card draws the month
+  against your usual curve.
+- **Speak a question in Ask.** Tap the microphone, talk, tap again; the words
+  land in the box for you to check and send. The laptop does the listening
+  (`VOICE_ENABLED` and `requirements-voice.txt`), and the button stays hidden
+  if it can't. The recording is deleted right after.
+- **Refreshes in the background** when iOS allows it and the laptop is in
+  reach, so alerts don't wait for you to open the app.
+- **New alert: spending above your usual pace**, at most once a month, by the
+  same rule as Home.
+- **App lock** (Settings → Privacy, off by default): Face ID or the phone's
+  passcode, asked for right away or after 1, 5 or 15 minutes away. Syncing
+  continues while locked, and unlocking returns to the same page.
+- **The app switcher never shows figures.** A plain cover replaces the
+  screen whenever the app isn't in front.
+- **Hide amounts** (Settings → Privacy) shows •••• for dollar figures,
+  percentages, share counts and prices on every screen, and VoiceOver says
+  "Amount hidden". New notifications leave figures out too.
+- **Haptics** on tab changes, filters, chart scrubbing, pull-to-refresh and
+  unlock, with a switch to turn them off.
+- Fixed: on a build without the notifications module, checking for it could
+  crash the app instead of just turning alerts off.
+- Fixed: closed accounts no longer count towards the phone's investment total
+  or appear in the widget's cash accounts.
+- Fixed: an account's "Updated … ago" was off by your time-zone offset.
+- Fixed: a card or loan with nothing to pay no longer sends a bill alert.
+- Backend: new read-only `GET /api/mobile/docs` (device token required) builds
+  these pages from the same functions as the web pages. With an older laptop
+  the "More" entries stay hidden.
+- Needs a new EAS build (new native modules). Run `npm ci` in `mobile/` first;
+  it also installs the new JavaScript dependency `@react-navigation/stack`.
+
 ### Security — Network trust, cross-site requests, dev-server exposure
 - **"No login" now means "no login on this laptop".** With
   `LAN_SYNC_ENABLED=true` the API listens on the whole network, and

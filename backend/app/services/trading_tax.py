@@ -46,9 +46,9 @@ What we do NOT model (yet):
     (options on the same underlying, different ETFs tracking the same
     index, etc. — much more complex, requires a substantial-similarity
     table; safe-conservative is "exact symbol only").
-  - IRA wash sales (these are permanently disallowed under Rev. Rul.
-    2008-5; we'd need to look at account.tax_bucket to apply that).
-    For taxable accounts the standard rule applies as modeled.
+  - The permanent disallowance when the replacement buy is in an IRA
+    (Rev. Rul. 2008-5). The loss is disallowed here too, but shown as
+    deferred into the replacement lot's basis.
   - Dividend reinvestment as wash-sale-triggering buys (it does count
     under IRS rules but DRIP txns from Plaid are usually flagged
     type='dividend' subtype='dividend' — the caller can include them
@@ -73,6 +73,33 @@ LT_DAYS = 366
 # date of the sale and ending 30 days after." We use ±30 inclusive
 # = a 61-day window total.
 WASH_WINDOW_DAYS = 30
+
+# Whose sales are taxed. 'excluded' only means "leave out of the retirement
+# projection" (e.g. borrowed money), so sales there are still taxable.
+TAXABLE_BUCKETS = ("taxable", "excluded")
+
+# Plaid subtypes that say outright that sales inside the account aren't
+# taxed. Consulted only while the account has no tax_bucket. Names are not
+# guessed from, and anything ambiguous (trust, annuity, stock plan, other)
+# stays taxable: showing tax that isn't due is the safer mistake.
+TAX_ADVANTAGED_SUBTYPES = frozenset({
+    "401a", "401k", "403b", "457", "457b", "529", "education savings account",
+    "health reimbursement arrangement", "hsa", "ira", "keogh",
+    "non-taxable brokerage account", "pension", "profit sharing plan",
+    "retirement", "roth", "roth 401k", "roth ira", "sarsep", "sep ira",
+    "simple ira", "thrift savings plan",
+})
+
+
+def is_tax_advantaged(tax_bucket: Optional[str], subtype: Optional[str] = None) -> bool:
+    """Do sales in this account go untaxed (401(k), IRA, HSA, ...)?
+
+    The one test behind realised gains, Form 8949, harvesting and the wash
+    watch. The owner's own tax_bucket always wins over the subtype.
+    """
+    if tax_bucket:
+        return tax_bucket not in TAXABLE_BUCKETS
+    return (subtype or "").strip().lower() in TAX_ADVANTAGED_SUBTYPES
 
 
 @dataclass
@@ -226,8 +253,13 @@ def compute_realized_pnl(
     as_of: Optional[datetime.date] = None,
     wash_sale_scope: str = WASH_SCOPE_ALL_ACCOUNTS,
     wash_sale_account_ids: Optional[set] = None,
+    tax_advantaged_account_ids: frozenset = frozenset(),
 ) -> dict:
     """Walk transactions, produce match records + open lots + summary.
+
+    `tax_advantaged_account_ids`: accounts whose losses were never deductible,
+    so they can't be washed (that would move an IRA's loss into the basis of a
+    taxable lot). Their BUYS still wash a loss taken in a taxable account.
 
     Each transaction dict expects:
       - 'date' (datetime.date)
@@ -392,7 +424,7 @@ def compute_realized_pnl(
                     # always produces same label. So this check works
                     # for security identity at the labeling layer.
                     continue
-                if prior.gain_loss >= 0:
+                if prior.gain_loss >= 0 or prior.account_id in tax_advantaged_account_ids:
                     continue
                 if prior.wash_sale_washed_quantity >= prior.quantity - 1e-9:
                     continue  # every sold share already has a replacement
@@ -534,7 +566,7 @@ def compute_realized_pnl(
             # disallowed_basis_added (if the lot is still open).
             wash_window_start = date - datetime.timedelta(days=WASH_WINDOW_DAYS)
             for m in new_matches:
-                if m.gain_loss >= 0:
+                if m.gain_loss >= 0 or m.account_id in tax_advantaged_account_ids:
                     continue
                 # Search open lots across all accounts for a recent buy
                 # in this security. We want the OLDEST qualifying buy
@@ -1504,7 +1536,8 @@ def build_wash_watch(
         price, security_type, updated (date the row was last refreshed).
       last_prices: plaid_security_id → last known price, used to value
         positions that no longer appear in holdings.
-      accounts: account_id → {"name": str, "tax_bucket": str|None}.
+      accounts: account_id → {"name": str, "tax_bucket": str|None,
+        "subtype": str|None}.
       as_of: today.
       security_types: plaid_security_id → Plaid security type, for
         securities that are no longer in holdings (crypto is often absent
@@ -1520,10 +1553,11 @@ def build_wash_watch(
     def acct_name(aid):
         return (accounts.get(aid) or {}).get("name") or (f"Account {aid}" if aid else "Account")
 
-    retirement = sorted(
-        acct_name(aid) for aid, a in accounts.items()
-        if (a.get("tax_bucket") or "") not in ("", "taxable", "excluded")
-    )
+    advantaged_ids = {
+        aid for aid, a in accounts.items()
+        if is_tax_advantaged(a.get("tax_bucket"), a.get("subtype"))
+    }
+    retirement = sorted(acct_name(aid) for aid in advantaged_ids)
 
     # ── data lag per account: fresh holdings, stale trade history ──
     latest_txn: dict = {}
@@ -1544,7 +1578,7 @@ def build_wash_watch(
         # Retirement plans report contributions and fund exchanges, not
         # buy/sell trades, and manual accounts have no trade feed at all —
         # comparing their positions to a trade ledger is pure noise.
-        if (accounts.get(aid) or {}).get("tax_bucket") not in (None, "taxable", "excluded"):
+        if aid in advantaged_ids:
             continue
         lt = latest_txn.get(aid)
         if lt is None:
@@ -1633,8 +1667,8 @@ def build_wash_watch(
     # ── 1. loss sales in the window: don't rebuy ──
     by_sell: dict = {}
     for m in matches:
-        if not (window_start < m.sell_date <= as_of):
-            continue
+        if not (window_start < m.sell_date <= as_of) or m.account_id in advantaged_ids:
+            continue  # a loss inside a retirement account was never deductible
         key = m.sell_txn_id or (m.symbol, m.sell_date, m.account_id)
         e = by_sell.setdefault(key, {"symbol": m.symbol, "sell_date": m.sell_date,
                                      "account_id": m.account_id, "loss": 0.0, "disallowed": 0.0})
@@ -1705,7 +1739,7 @@ def build_wash_watch(
         if u["kind"] == "buy":
             last_buy[u["plaid_security_id"]] = (as_of, u["account_id"], True)
 
-    taxable_ids = {aid for aid, a in accounts.items() if (a.get("tax_bucket") or "taxable") == "taxable"}
+    taxable_ids = accounts.keys() - advantaged_ids
     cannot_harvest = []
     for sec, (bdate, baid, est) in last_buy.items():
         positions = [p for p in open_positions if p.plaid_security_id == sec and p.account_id in taxable_ids]

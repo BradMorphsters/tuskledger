@@ -1,5 +1,6 @@
 /**
- * AccountsBreakdown — the Accounts summary card on the Dashboard.
+ * AccountsBreakdown — the Accounts summary card. The Wealth tab uses
+ * wealth/AccountGroups instead; this one is for Home.
  *
  * One card, grouped rows (Cash / Investment / Credit / Loans, plus
  * manual-asset and manual-liability groups when the user has any).
@@ -7,43 +8,36 @@
  * subtotal; tapping expands the group in place to reveal per-account
  * rows (name, ····mask, stale chip, balance). A net-worth footer pins
  * the card so the bottom number always matches the hero at the top of
- * the Dashboard — one number, one truth.
+ * Home — one number, one truth.
  *
  * Data shape comes from accountsBreakdown() — including the
  * manual_assets fold-in — and is used EXACTLY as before; only the
  * presentation changed from a stack of cards to one expandable card.
  *
- * Tapping an account opens the Transactions tab scoped to it (manual
+ * Tapping an account pushes Transactions scoped to it (manual
  * entries have no transactions, so they aren't tappable). Closed
  * accounts sit in their own "Closed" group with no balance and no
  * stale badge — their history is still one tap away.
  */
-import { useNavigation } from '@react-navigation/native';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import AccountRow from '../components/AccountRow';
 import Card from '../components/Card';
+import MaskedText from '../components/MaskedText';
 import SectionHeader from '../components/SectionHeader';
 import {
   AccountBreakdownGroup,
   accountsBreakdown,
 } from '../db/queries';
-import { useAppStore } from '../state/appStore';
+import { useAppNavigation } from '../navigation/types';
+import { useMask } from '../privacy';
 import { useSyncStore } from '../sync/manager';
-import { colors, formatCurrency, layout, space, type } from '../theme';
-
-const STALE_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
-
-function staleDays(updatedAt: string | null): number | null {
-  if (!updatedAt) return null;
-  const ms = Date.now() - new Date(updatedAt).getTime();
-  if (!Number.isFinite(ms) || ms < STALE_THRESHOLD_MS) return null;
-  return Math.floor(ms / (24 * 60 * 60 * 1000));
-}
+import { formatCurrency, layout, makeStyles, type Palette, space, useTheme } from '../theme';
+import { staleDays } from '../wealth/math';
 
 // Color accent per group — same semantic palette as the rest of the
 // app, so the color tells you something instead of being decor.
-function accentForKey(key: string): string {
+function accentForKey(key: string, colors: Palette): string {
   switch (key) {
     case 'depository':         return colors.income;
     case 'investment':         return colors.accent;
@@ -66,20 +60,15 @@ function isManualGroup(key: string): boolean {
 }
 
 export default function AccountsBreakdown() {
+  const { colors, type } = useTheme();
+  const styles = useStyles();
   const dataVersion = useSyncStore((s) => s.dataVersion);
   const [groups, setGroups] = useState<AccountBreakdownGroup[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const navigation = useNavigation<any>();
-  const setTxAccountId = useAppStore((s) => s.setTxAccountId);
-  const setTxCategory = useAppStore((s) => s.setTxCategory);
+  const navigation = useAppNavigation();
 
-  /** Tap an account → Transactions tab, scoped to that account. A
-   *  leftover category filter would hide most of its rows, so clear it. */
-  const openAccount = (id: number) => {
-    setTxCategory(null);
-    setTxAccountId(id);
-    navigation.navigate('Transactions');
-  };
+  const openAccount = (id: number, title: string) =>
+    navigation.push('Transactions', { accountId: id, title });
 
   useEffect(() => {
     let cancelled = false;
@@ -136,14 +125,14 @@ export default function AccountsBreakdown() {
         {/* Net worth footer — anchors the card, matches the hero. */}
         <View style={styles.footer}>
           <Text style={[type.body, { fontWeight: '600' }]}>Net worth</Text>
-          <Text
+          <MaskedText
             style={[
               styles.footerValue,
               { color: net >= 0 ? colors.text : colors.expense },
             ]}>
             {net < 0 ? '−' : ''}
             {formatCurrency(Math.abs(net))}
-          </Text>
+          </MaskedText>
         </View>
       </Card>
     </>
@@ -161,9 +150,12 @@ function Group({
   first: boolean;
   expanded: boolean;
   onToggle: () => void;
-  onOpenAccount: (id: number) => void;
+  onOpenAccount: (id: number, title: string) => void;
 }) {
-  const accent = accentForKey(group.key);
+  const { colors, type } = useTheme();
+  const styles = useStyles();
+  const { say } = useMask();
+  const accent = accentForKey(group.key, colors);
   const liability = group.side === 'liability';
   const closedGroup = group.key === 'closed';
   const noun = isManualGroup(group.key)
@@ -176,7 +168,7 @@ function Group({
         onPress={onToggle}
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={`${group.label}, ${group.items.length} ${noun}${closedGroup ? '' : `, ${formatCurrency(group.subtotal)}`}. ${expanded ? 'Collapse' : 'Expand'}.`}
+        accessibilityLabel={`${group.label}, ${group.items.length} ${noun}${closedGroup ? '' : `, ${say(formatCurrency(group.subtotal))}`}. ${expanded ? 'Collapse' : 'Expand'}.`}
         style={({ pressed }) => [styles.groupRow, pressed && { opacity: 0.65 }]}>
         <View style={[styles.dot, { backgroundColor: accent }]} />
         <View style={styles.groupLeft}>
@@ -188,15 +180,15 @@ function Group({
           </Text>
         </View>
         {closedGroup ? null : (
-          <Text
+          <MaskedText
             style={[
               styles.subtotal,
               { color: liability ? colors.expense : colors.text },
             ]}
             numberOfLines={1}>
-            {liability ? '−' : ''}
-            {formatCurrency(group.subtotal)}
-          </Text>
+            {(liability ? -group.subtotal : group.subtotal) < 0 ? '−' : ''}
+            {formatCurrency(Math.abs(group.subtotal))}
+          </MaskedText>
         )}
         <Text
           style={[
@@ -219,7 +211,7 @@ function Group({
               staleDays={isManualGroup(group.key) || closedGroup ? null : staleDays(a.updated_at)}
               closedAt={closedGroup ? a.closed_at ?? '' : null}
               // Manual entries (home, vehicles) have no transactions.
-              onPress={isManualGroup(group.key) ? undefined : () => onOpenAccount(a.id)}
+              onPress={isManualGroup(group.key) ? undefined : () => onOpenAccount(a.id, a.name)}
             />
           ))}
         </View>
@@ -228,7 +220,7 @@ function Group({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => ({
   groupDivider: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
@@ -285,4 +277,4 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
-});
+}));

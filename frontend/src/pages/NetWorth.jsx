@@ -18,6 +18,7 @@ import { formatCurrencyZero as formatCurrency } from '../lib/format'
 import { niceDomain, currencyTickFormatter } from '../lib/chartScale'
 import { useAccounts } from '../hooks/useAccounts'
 import { openAccounts } from '../lib/accountStatus'
+import { balanceSigns, commonAccountChange, sumOwed } from '../lib/netWorthMath'
 import { useLatestRequest } from '../hooks/useLatestRequest'
 import { SkeletonCard } from '../components/Skeleton'
 
@@ -169,8 +170,8 @@ export default function NetWorth() {
   // Compute current totals from live data, including manual assets and liabilities.
   const totalBankAssets = bankAssets.reduce((sum, a) => sum + (a.current_balance || 0), 0)
   const totalManualAssets = manualAssetRows.reduce((sum, a) => sum + (a.current_value || 0), 0)
-  const totalBankLiabilities = bankLiabilities.reduce((sum, a) => sum + Math.abs(a.current_balance || 0), 0)
-  const totalManualLiabilities = manualLiabilityRows.reduce((sum, a) => sum + Math.abs(a.current_value || 0), 0)
+  const totalBankLiabilities = sumOwed(bankLiabilities)
+  const totalManualLiabilities = sumOwed(manualLiabilityRows, 'current_value')
   const totalAssets = totalBankAssets + totalManualAssets
   const totalLiabilities = totalBankLiabilities + totalManualLiabilities
   const netWorth = totalAssets - totalLiabilities
@@ -283,7 +284,7 @@ export default function NetWorth() {
           range so the user always sees week / month / quarter / year
           context at a glance. Falls back gracefully when the snapshot
           history doesn't go back that far. */}
-      <RecentMovementStrip history={history} latestNetWorth={latest?.net_worth ?? netWorth} />
+      <RecentMovementStrip history={history} accounts={accounts} manualAssets={manualAssets} latestNetWorth={latest?.net_worth ?? netWorth} />
 
       {/* Chart */}
       <div className="card" style={{ marginBottom: 24 }}>
@@ -572,7 +573,7 @@ export default function NetWorth() {
                       <AccountFreshness account={a} />
                     </div>
                   </td>
-                  <td style={{ textAlign: 'right' }}><span className="amount-negative">{formatCurrency(Math.abs(a.current_balance))}</span></td>
+                  <td style={{ textAlign: 'right' }}><OwedAmount value={a.current_balance} /></td>
                 </tr>
               ))}
               {manualLiabilityRows.map(ml => {
@@ -607,7 +608,7 @@ export default function NetWorth() {
                         </div>
                       </div>
                     </td>
-                    <td style={{ textAlign: 'right' }}><span className="amount-negative">{formatCurrency(Math.abs(ml.current_value))}</span></td>
+                    <td style={{ textAlign: 'right' }}><OwedAmount value={ml.current_value} /></td>
                   </tr>
                 )
               })}
@@ -643,6 +644,12 @@ export default function NetWorth() {
 }
 
 
+/** What a loan or card row owes, or the credit left on an overpaid one. */
+function OwedAmount({ value }) {
+  if (value < 0) return <span className="amount-positive">{formatCurrency(-value)} credit</span>
+  return <span className="amount-negative">{formatCurrency(value)}</span>
+}
+
 /**
  * RecentMovementStrip — at-a-glance "where am I vs last week / month /
  * quarter / year" deltas.
@@ -663,6 +670,9 @@ export default function NetWorth() {
  *     delta = sum(latest[id] for id in common_ids)
  *           - sum(baseline[id] for id in common_ids)
  *
+ * with loans and cards subtracted: snapshots store money owed as a
+ * positive number. See lib/netWorthMath.js.
+ *
  * When the account set differs we surface "+N new accounts since" so
  * the user can see both the honest market/balance change AND that
  * more accounts are now being tracked. Old snapshots from before the
@@ -672,7 +682,7 @@ export default function NetWorth() {
  * Lookups use the latest snapshot on or before the target date so
  * weekends/holidays don't produce false misses.
  */
-function RecentMovementStrip({ history, latestNetWorth }) {
+function RecentMovementStrip({ history, accounts, manualAssets, latestNetWorth }) {
   if (!history || history.length === 0) return null
 
   const sorted = [...history].sort((a, b) => a.date.localeCompare(b.date))
@@ -691,13 +701,13 @@ function RecentMovementStrip({ history, latestNetWorth }) {
     return candidate
   }
 
+  const signs = balanceSigns(accounts, manualAssets)
   const computeWindow = (baseline) => {
     if (!baseline) return null
-    const lb = latest.account_balances
-    const bb = baseline.account_balances
-    if (!lb || !bb) {
-      // Old snapshot lacks the per-account JSON — best we can do is
-      // the raw diff, but tag it so the UI can warn the user.
+    const common = commonAccountChange(latest.account_balances, baseline.account_balances, signs)
+    if (!common) {
+      // No per-account breakdown to compare — best we can do is the raw
+      // diff, but tag it so the UI can warn the user.
       const delta = latest.net_worth - baseline.net_worth
       const pct = baseline.net_worth ? (delta / Math.abs(baseline.net_worth)) * 100 : null
       return {
@@ -707,26 +717,13 @@ function RecentMovementStrip({ history, latestNetWorth }) {
         baseline_date: baseline.date,
       }
     }
-    const baselineIds = new Set(Object.keys(bb))
-    const latestIds = new Set(Object.keys(lb))
-    let common_baseline_total = 0
-    let common_latest_total = 0
-    for (const id of baselineIds) {
-      if (latestIds.has(id)) {
-        common_baseline_total += Number(bb[id]) || 0
-        common_latest_total += Number(lb[id]) || 0
-      }
-    }
     // Accounts that DISAPPEARED from latest (closed/disconnected) are
     // implicitly excluded from the delta by the common-set math, which
     // is what we want — a closed account shouldn't count as a loss.
-    const added = [...latestIds].filter(id => !baselineIds.has(id)).length
-    const delta = common_latest_total - common_baseline_total
-    const pct = common_baseline_total
-      ? (delta / Math.abs(common_baseline_total)) * 100
-      : null
+    const { delta, baselineTotal, added } = common
     return {
-      delta, pct,
+      delta,
+      pct: baselineTotal ? (delta / Math.abs(baselineTotal)) * 100 : null,
       accounts_added: added,
       missing_balances: false,
       baseline_date: baseline.date,

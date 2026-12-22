@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import LoansSummary, {
   fmtDuration, fmtMonthYear, burdenTone, summaryOverrides, planChartRows, yearTicks, layerChartRows, layerLabel,
 } from './LoansSummary'
@@ -115,6 +115,17 @@ describe('LoansSummary', () => {
     const timeline = screen.getByRole('list', { name: 'Extra payment timeline' })
     expect(timeline.textContent).toContain('Extra goes to Student (7%)')
     expect(timeline.textContent).toContain('Then Car loan (4%)')
+  })
+
+  it('plans with the extra and exclusions it is given, and reports changes', async () => {
+    getLoansSummary.mockResolvedValue(SUMMARY)
+    const onPlanChange = vi.fn()
+    render(<LoansSummary extra={250} exclude={['z']} onPlanChange={onPlanChange} />)
+    await waitFor(() => expect(getLoansSummary).toHaveBeenCalledWith({ extra: 250, overrides: {}, exclude: ['z'] }))
+    fireEvent.change(await screen.findByLabelText('Extra per month'), { target: { value: '300' } })
+    expect(onPlanChange).toHaveBeenCalledWith({ extra: 300 })
+    fireEvent.click(screen.getByRole('checkbox'))
+    expect(onPlanChange).toHaveBeenCalledWith({ exclude: ['z', 'x'] })
   })
 
   it('renders nothing when there are no loans at all', async () => {

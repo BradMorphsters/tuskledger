@@ -5,7 +5,7 @@
  * names, so exact matching would miss most of them). Falls back to the
  * category's first letter on a gold tint.
  */
-import { colors } from '../theme';
+import type { Palette } from '../theme';
 
 export interface Glyph {
   /** Emoji, or null → render `initial` as a letter avatar. */
@@ -44,7 +44,10 @@ const RULES: [RegExp, string][] = [
   [/personal care|salon|barber|spa/i, '💇'],
 ];
 
-export function categoryGlyph(category: string | null | undefined): Glyph {
+export function categoryGlyph(
+  category: string | null | undefined,
+  colors: Palette,
+): Glyph {
   const cat = (category || 'Uncategorized').trim();
   for (const [re, emoji] of RULES) {
     if (re.test(cat)) {

@@ -42,6 +42,7 @@ from app.routers import (
     goals,
     income,
     loans,
+    plan_inputs,
     chat,
     view,
     mobile,
@@ -598,6 +599,7 @@ app.include_router(income.router, dependencies=protected)
 app.include_router(goals.router, dependencies=protected)
 app.include_router(csv_import.router, dependencies=protected)
 app.include_router(loans.router, dependencies=protected)
+app.include_router(plan_inputs.router, dependencies=protected)
 # Long-term-hold research layer: PII-free scored universe joined onto live
 # holdings at query time. Same protection as the data routers since the
 # position-join reads holdings + account tax buckets. The research *file*

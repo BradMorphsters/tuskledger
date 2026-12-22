@@ -119,6 +119,16 @@ def test_rollover_alone_speeds_payoff():
     assert ava["total_interest"] < cur["total_interest"]
 
 
+def test_extra_without_rollover_only_adds_the_extra():
+    cur = simulate(DEBTS, "current", start_date=START)
+    alone = simulate(DEBTS, "avalanche", extra=100, start_date=START, rollover=False)
+    rolled = simulate(DEBTS, "avalanche", extra=100, start_date=START)
+    assert rolled["months"] < alone["months"] <= cur["months"]
+    assert rolled["total_interest"] < alone["total_interest"] < cur["total_interest"]
+    # Nothing extra and nothing rolled over is just the current schedule.
+    assert simulate(DEBTS, "avalanche", start_date=START, rollover=False)["series"] == cur["series"]
+
+
 def test_payment_steps_include_escrow_once_loan_ends():
     debts = DEBTS[:1] + [{"id": "m", "name": "Home", "escrow": 250.0,
                           "pieces": [{"label": "", "balance": 20000.0, "rate": 0.03, "payment": 500.0}]}]

@@ -3,7 +3,7 @@
  * and lists with nothing to show yet.
  */
 import { StyleSheet, Text, View } from 'react-native';
-import { space, type } from '../theme';
+import { space, useTheme } from '../theme';
 
 interface Props {
   icon?: string;
@@ -12,6 +12,7 @@ interface Props {
 }
 
 export default function EmptyState({ icon = '🐘', title, message }: Props) {
+  const { type } = useTheme();
   return (
     <View style={styles.wrap}>
       <Text style={styles.icon}>{icon}</Text>

@@ -133,5 +133,40 @@ eq('empty', parseLocalIntent('   ', now), null);
 eq('stocks', parseLocalIntent('what stock should I buy', now), null);
 eq('weather', parseLocalIntent("what's the weather like", now), null);
 
+// ── the conversation outlives the screen (src/ask/chatStore.ts) ──
+{
+  const C = await import('../src/ask/chatStore.ts');
+  const s = () => C.useChatStore.getState();
+  const texts = () => s().messages.map((m) => m.text);
+  C.greet(s().epoch, 'offline hello', 'system');
+  C.greet(s().epoch, 'briefing', 'laptop');
+  C.greet(s().epoch, 'offline hello', 'system');
+  eq('a briefing replaces the offline hello, not the reverse', texts(), ['briefing']);
+  C.setDraft('half typed');
+  C.setScrollY(120);
+  const t = C.beginQuestion('q1');
+  eq('asking clears the draft and follows the end', [s().draft, s().scrollY, s().busy], ['', null, true]);
+  eq('history is what came before', t.history, [{ who: 'tusk', text: 'briefing' }]);
+  eq('one question at a time', C.beginQuestion('q2'), null);
+  C.greet(s().epoch, 'late briefing', 'laptop');
+  eq('a late greeting leaves a begun chat alone', texts(), ['briefing', 'q1', '']);
+  // No screen is mounted anywhere in this script.
+  eq('the answer lands without a screen', C.finishQuestion(t, { text: 'a1', origin: 'laptop', q: 'q1' }), true);
+  eq('answered', [texts(), s().busy, s().messages[2].pending ?? false], [['briefing', 'q1', 'a1'], false, false]);
+  C.markRated(t.id, 'down');
+  eq('rated', s().messages[2].rated, 'down');
+  const late = C.beginQuestion('q3');
+  const before = s().epoch;
+  C.setDraft('x');
+  C.forgetChat();
+  eq('a wipe leaves nothing', [s().messages, s().draft, s().busy, s().scrollY], [[], '', false, null]);
+  const next = C.beginQuestion('q4');
+  eq('an answer from before the wipe is dropped', [C.finishQuestion(late, { text: 'old' }), s().busy, texts()], [false, true, ['q4', '']]);
+  C.finishQuestion(next, { text: 'a4' });
+  C.forgetChat();
+  C.greet(before, 'old briefing', 'laptop');
+  eq('so is a briefing', s().messages, []);
+}
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

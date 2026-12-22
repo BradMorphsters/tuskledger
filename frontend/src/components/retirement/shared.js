@@ -230,6 +230,27 @@ export function loadForm() {
   }
 }
 
+export function storeForm(form) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(form)) } catch { /* private mode */ }
+}
+
+// What the server keeps: the form's own fields. Older browsers and saved
+// scenarios can carry others, which it would refuse.
+export function formToServer(form) {
+  return Object.fromEntries(
+    Object.keys(DEFAULTS).filter(k => form[k] != null).map(k => [k, form[k]])
+  )
+}
+
+export function formFromServer(saved) {
+  return { ...DEFAULTS, ...formToServer(saved) }
+}
+
+// Never filled in, so there is nothing worth sending to the server.
+export function isDefaultForm(form) {
+  return Object.entries(formToServer(form)).every(([k, v]) => JSON.stringify(v) === JSON.stringify(DEFAULTS[k]))
+}
+
 // 0-decimal formatter for projection tiles — whole dollars are easier to read at decade scale
 export function fmtRounded(n) {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n || 0)

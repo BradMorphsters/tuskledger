@@ -10,12 +10,14 @@
  * dataVersion bump.
  */
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { useAppStore } from '../state/appStore';
 import { syncNow, useSyncStore } from '../sync/manager';
-import { colors, formatRelative, space } from '../theme';
+import { formatRelative, makeStyles, maxDisplayFontScale, space, useTheme } from '../theme';
 
 export default function SyncBadge() {
+  const { colors } = useTheme();
+  const styles = useStyles();
   const status = useSyncStore((s) => s.status);
   const lastSyncedAt = useSyncStore((s) => s.lastSyncedAt);
   const demoMode = useAppStore((s) => s.demoMode);
@@ -36,7 +38,7 @@ export default function SyncBadge() {
         accessibilityRole="button"
         accessibilityLabel="Demo mode on. Tap to sync.">
         <View style={styles.demoPill}>
-          <Text style={styles.demoText}>DEMO</Text>
+          <Text style={styles.demoText} maxFontSizeMultiplier={maxDisplayFontScale}>DEMO</Text>
         </View>
       </Pressable>
     );
@@ -84,14 +86,17 @@ export default function SyncBadge() {
       ) : (
         <View style={[styles.dot, { backgroundColor: color }]} />
       )}
-      <Text style={[styles.label, status !== 'idle' ? { color } : null]}>
+      <Text
+        style={[styles.label, status !== 'idle' ? { color } : null]}
+        numberOfLines={1}
+        maxFontSizeMultiplier={maxDisplayFontScale}>
         {label}
       </Text>
     </Pressable>
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => ({
   wrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -117,4 +122,4 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.8,
   },
-});
+}));

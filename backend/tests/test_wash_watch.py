@@ -170,3 +170,9 @@ def test_trading_tax_endpoint_returns_wash_watch(db):
     ww = out["wash_watch"]
     assert [r["symbol"] for r in ww["do_not_rebuy"]] == ["AAA"]
     assert ww["do_not_rebuy"][0]["safe_to_rebuy_on"] == (sold + datetime.timedelta(days=31)).isoformat()
+
+
+def test_a_loss_inside_a_retirement_account_is_not_worth_protecting():
+    txns = [_t(D(2026, 3, 2), "buy", 10, 50.0, "AAA", account_id=3),
+            _t(D(2026, 11, 2), "sell", 10, 40.0, "AAA", account_id=3)]
+    assert _watch(txns)["do_not_rebuy"] == []

@@ -14,6 +14,15 @@ struct WidgetSnapshot: Codable {
   let netCashMtd: NetCash
   let cashAccounts: [CashAccount]
   let totalCash: Double
+  /// Optional: snapshots from older builds don't have these.
+  let netWorth: Double?
+  let nextBill: NextBill?
+
+  struct NextBill: Codable {
+    let name: String
+    let dueDate: String            // YYYY-MM-DD
+    let amount: Double?
+  }
 
   struct NetCash: Codable {
     let income: Double
@@ -45,21 +54,8 @@ extension WidgetSnapshot {
   static let appGroup = "group.com.tuskledger.mobile"
   static let snapshotKey = "snapshot"
 
-  /// Read the latest snapshot from the shared App Group container.
-  /// Returns nil if the app hasn't run a sync yet or the entitlement
-  /// is misconfigured (suite name returns nil).
-  static func read() -> WidgetSnapshot? {
-    guard
-      let defaults = UserDefaults(suiteName: Self.appGroup),
-      let json = defaults.string(forKey: Self.snapshotKey),
-      let data = json.data(using: .utf8)
-    else { return nil }
-    return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
-  }
-
-  /// Used by the widget gallery and on cold-start before any sync has
-  /// landed. Numbers are recognizable-but-fake so it's obviously a
-  /// preview, not real data.
+  /// For the widget gallery ONLY. Never show it in a placed widget, where
+  /// invented figures would pass for the owner's: see WidgetContent.
   static let placeholder = WidgetSnapshot(
     updatedAt: ISO8601DateFormatter().string(from: Date()),
     safeToSpend: .init(amount: 1240, nextPaycheckDate: "2026-01-15", daysUntilPaycheck: 9, source: "recurring_income"),
@@ -69,6 +65,37 @@ extension WidgetSnapshot {
       .init(id: 2, displayName: "Ally Savings",      institutionName: "Ally Bank",   mask: "9876", balance: 4302.07),
       .init(id: 3, displayName: "Cash Reserve",      institutionName: "Wealthfront", mask: "5544", balance: 1011.55),
     ],
-    totalCash: 13734.80
+    totalCash: 13734.80,
+    netWorth: 250000,
+    nextBill: .init(name: "Visa", dueDate: "2026-01-12", amount: 320)
   )
+}
+
+/// What a widget has to say.
+enum WidgetContent {
+  case figures(WidgetSnapshot)
+  /// "Hide amounts" is on in the app, which then writes no figures at all.
+  case hidden
+  /// Never synced, unpaired, or no access to the App Group.
+  case empty
+
+  private struct Flags: Decodable {
+    let amountsHidden: Bool?
+  }
+
+  static func read() -> WidgetContent {
+    guard
+      let defaults = UserDefaults(suiteName: WidgetSnapshot.appGroup),
+      let json = defaults.string(forKey: WidgetSnapshot.snapshotKey),
+      let data = json.data(using: .utf8)
+    else { return .empty }
+    let decoder = JSONDecoder()
+    if let flags = try? decoder.decode(Flags.self, from: data), flags.amountsHidden == true {
+      return .hidden
+    }
+    if let snapshot = try? decoder.decode(WidgetSnapshot.self, from: data) {
+      return .figures(snapshot)
+    }
+    return .empty
+  }
 }

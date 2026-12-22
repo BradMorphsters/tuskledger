@@ -8,17 +8,80 @@ import WidgetKit
 ///   Small  — single glance: total cash + net MTD
 ///   Medium — total cash + MTD breakdown + top 3 accounts
 ///   Large  — full MTD card + all cash accounts (up to 7)
+///   Lock Screen — net this month and the next bill
+///
+/// Figures are marked `privacySensitive`, so iOS redacts them while the
+/// phone is locked.
 struct WidgetEntryView: View {
   @Environment(\.widgetFamily) var family
   let entry: WidgetEntry
 
   var body: some View {
-    switch family {
-    case .systemSmall:  SmallView(snapshot: entry.snapshot)
-    case .systemMedium: MediumView(snapshot: entry.snapshot)
-    case .systemLarge:  LargeView(snapshot: entry.snapshot)
-    default:            SmallView(snapshot: entry.snapshot)
+    switch entry.content {
+    case .figures(let snapshot): figures(snapshot).privacySensitive()
+    case .hidden: MessageView(title: "Amounts hidden", detail: "Turned on in Settings")
+    case .empty: MessageView(title: "Nothing synced yet", detail: "Open Tusk Ledger")
     }
+  }
+
+  @ViewBuilder
+  private func figures(_ snapshot: WidgetSnapshot) -> some View {
+    switch family {
+    case .systemMedium:         MediumView(snapshot: snapshot)
+    case .systemLarge:          LargeView(snapshot: snapshot)
+    case .accessoryRectangular: LockScreenView(snapshot: snapshot)
+    case .accessoryInline:      Text("\(monthShort()) net \(signed(snapshot.netCashMtd.net))")
+    default:                    SmallView(snapshot: snapshot)
+    }
+  }
+}
+
+/// In place of figures. No colors of its own on the Lock Screen, where iOS
+/// tints everything.
+private struct MessageView: View {
+  @Environment(\.widgetFamily) private var family
+  let title: String
+  let detail: String
+
+  var body: some View {
+    switch family {
+    case .accessoryInline:
+      Text(title)
+    case .accessoryRectangular:
+      VStack(alignment: .leading) {
+        Text(title).font(.headline)
+        Text(detail).font(.caption)
+      }
+    default:
+      VStack(spacing: 4) {
+        Text(title)
+          .font(.system(size: 14, weight: .semibold))
+          .foregroundColor(.white)
+        Text(detail)
+          .font(.system(size: 11))
+          .foregroundColor(mutedColor)
+      }
+      .multilineTextAlignment(.center)
+    }
+  }
+}
+
+// MARK: - Lock Screen
+
+private struct LockScreenView: View {
+  let snapshot: WidgetSnapshot
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text("\(monthShort()) net").font(.caption2)
+      Text(signed(snapshot.netCashMtd.net))
+        .font(.headline)
+        .lineLimit(1)
+      if let line = billLine(snapshot) {
+        Text(line).font(.caption2).lineLimit(1)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -65,6 +128,18 @@ private func shortDate(_ ymd: String) -> String {
   let f = DateFormatter()
   f.dateFormat = "MMM d"
   return f.string(from: date)
+}
+
+/// "Visa Jan 12 · $320", or nil once the date has passed: the snapshot may
+/// be older than the bill.
+private func billLine(_ s: WidgetSnapshot) -> String? {
+  guard let bill = s.nextBill else { return nil }
+  let f = DateFormatter()
+  f.locale = Locale(identifier: "en_US_POSIX")
+  f.dateFormat = "yyyy-MM-dd"
+  guard bill.dueDate >= f.string(from: Date()) else { return nil }
+  let amount = bill.amount.map { " · \(money($0))" } ?? ""
+  return "\(bill.name) \(shortDate(bill.dueDate))\(amount)"
 }
 
 private func paydayLabel(_ s: WidgetSnapshot.SafeToSpend) -> String {
@@ -117,9 +192,8 @@ struct SmallView: View {
         .lineLimit(1)
 
       Spacer(minLength: 0)
-      if let sts = snapshot.safeToSpend {
-        // Secondary by design — a paycheck-cycle number, not the headline.
-        Text("Safe to spend \(money(sts.amount))")
+      if let line = billLine(snapshot) {
+        Text(line)
           .font(.system(size: 9, weight: .medium))
           .foregroundColor(mutedColor)
           .lineLimit(1)
@@ -164,8 +238,13 @@ struct MediumView: View {
         Text("Total cash \(money(snapshot.totalCash))")
           .font(.system(size: 10, weight: .medium))
           .foregroundColor(mutedColor)
-        if let sts = snapshot.safeToSpend {
-          Text("Safe to spend \(money(sts.amount)) \(paydayLabel(sts))")
+        if let worth = snapshot.netWorth {
+          Text("Net worth \(money(worth))")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundColor(mutedColor)
+        }
+        if let line = billLine(snapshot) {
+          Text(line)
             .font(.system(size: 9))
             .foregroundColor(faintColor)
             .lineLimit(1)

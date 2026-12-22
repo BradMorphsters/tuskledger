@@ -12,6 +12,7 @@
  * Timeouts: 8s for sync (large LAN response, but a non-responsive
  * server should give up quickly so we surface "offline" in the UI).
  */
+import type { DocKey, DocsResponse } from '../docs/types';
 import { loadDemoMode, loadPairedHost, loadToken } from './storage';
 import type {
   AskFeedbackItemWire,
@@ -155,6 +156,17 @@ export async function fetchInsights(): Promise<InsightsResponse | null> {
 }
 
 /**
+ * Laptop-computed documents for the secondary screens. null on an older
+ * backend (404). A document the laptop couldn't build arrives as ok: false.
+ */
+export async function fetchDocs(keys: readonly DocKey[]): Promise<DocsResponse | null> {
+  const res = await authedFetch(`/api/mobile/docs?keys=${keys.join(',')}`, { timeoutMs: 30000 });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Documents failed (${res.status}).`);
+  return (await res.json()) as DocsResponse;
+}
+
+/**
  * Ask Tusk — the laptop's grounded assistant (schema_version >= 6). The
  * local model can take a while to narrate, hence the long timeout; the
  * screen shows a typing indicator meanwhile. A 404 means an older backend.
@@ -185,6 +197,25 @@ export async function sendAskFeedback(items: AskFeedbackItemWire[]): Promise<Ask
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Feedback failed (${res.status}).`);
   return (await res.json()) as AskFeedbackResponse;
+}
+
+/** Can the laptop turn speech into text? False on an older backend. */
+export async function fetchVoiceStatus(): Promise<boolean> {
+  const res = await authedFetch('/api/mobile/voice/status', { timeoutMs: 4000 });
+  return res.ok && (await res.json()).can_transcribe === true;
+}
+
+/** A WAV file on this phone → its words. The first one loads the model, hence the wait. */
+export async function transcribe(uri: string): Promise<string> {
+  const audio = await (await fetch(uri)).blob();
+  const res = await authedFetch('/api/mobile/voice/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'audio/wav' },
+    body: audio,
+    timeoutMs: 60000,
+  });
+  if (!res.ok) throw new Error(`Transcription failed (${res.status}).`);
+  return String((await res.json()).text ?? '').trim();
 }
 
 export async function fetchBriefing(): Promise<BriefingResponse | null> {

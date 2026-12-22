@@ -2,7 +2,10 @@ import { useState, useEffect } from 'react'
 import { Target, AlertCircle, Loader2, Printer } from 'lucide-react'
 import { getRetirementProjection } from '../api/client'
 import { ScenariosToolbar } from './RetirementScenarios'
-import { STORAGE_KEY, DEFAULTS, loadForm, INPUT_STYLE } from './retirement/shared'
+import { usePlanInputs } from '../hooks/usePlanInputs'
+import {
+  loadForm, storeForm, formToServer, formFromServer, isDefaultForm, INPUT_STYLE,
+} from './retirement/shared'
 import { BasicsSection } from './retirement/BasicsSection'
 import { SpendingSection, TaxesInflationSection } from './retirement/TaxesSection'
 import { PensionSection } from './retirement/PensionSection'
@@ -21,8 +24,9 @@ import { Results } from './retirement/ResultsPanel'
  *   - This one is compound growth on investable assets only over decades.
  *     Useful for "am I on track to retire."
  *
- * Form state persists to localStorage so the user doesn't have to re-enter
- * every visit. Defaults are sensible (age 35, retirement 65, 6% real
+ * Form state is saved on the server, with a copy in localStorage (see
+ * hooks/usePlanInputs), so the user doesn't have to re-enter it on every visit
+ * or in another browser, and the phone app plans with it too. Defaults are sensible (age 35, retirement 65, 6% real
  * return, 4% withdrawal, $80k income), but the auto-detected current
  * balance + auto-detected contribution come from the backend on every
  * request — so balance changes show up without any UI fiddling.
@@ -43,7 +47,15 @@ import { Results } from './retirement/ResultsPanel'
  */
 
 export default function RetirementProjection() {
-  const [form, setForm] = useState(loadForm)
+  // setForm writes to localStorage right away, so a reload never loses an
+  // edit, and to the server after a short pause.
+  const [form, setForm] = usePlanInputs('retirement', {
+    initial: loadForm,
+    persist: storeForm,
+    toServer: formToServer,
+    fromServer: formFromServer,
+    isDefault: isDefaultForm,
+  })
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
@@ -96,19 +108,9 @@ export default function RetirementProjection() {
   apiPayload.step_events_json = JSON.stringify(form.step_events || [])
   delete apiPayload.step_events
 
-  // Persistence runs SYNCHRONOUSLY on every form change — never inside
-  // the debounce. localStorage writes are cheap and synchronous, so
-  // there's no benefit to delaying them, and putting them inside the
-  // 300ms debounce meant a reload-within-300ms would lose the change.
-  // The user reported exactly this: edited age, refreshed, value gone.
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(form)) } catch {}
-  }, [form])
-
   // Re-fetch on form change. Debounced separately so dragging a number
-  // input doesn't fire a request per keystroke. The save effect above
-  // has already persisted by this point regardless of whether the
-  // setTimeout below ever fires.
+  // input doesn't fire a request per keystroke. setForm has already
+  // persisted the edit, whether or not the setTimeout below ever fires.
   useEffect(() => {
     const t = setTimeout(() => {
       setLoading(true)

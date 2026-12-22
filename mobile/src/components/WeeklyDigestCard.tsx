@@ -2,18 +2,27 @@
  * WeeklyDigestCard — "what happened, what's coming, what changed" for
  * the last 7 days, computed on the laptop (services/weekly_digest.py) and
  * cached on the phone. A compact version of the laptop's /digest page:
- * the spend/income deltas, the notable items worth a raised eyebrow
- * (unusual charges, possible price hikes, first-time merchants), and
- * what's due in the next two weeks.
+ * the spend/income deltas and the notable items worth a raised eyebrow
+ * (unusual charges, possible price hikes, first-time merchants). The
+ * digest's bills are left out: Home lists the same ones, live, right below.
  *
  * Read-only by design — the action items ("N transfers to pair", "N
  * uncategorized") are shown as a nudge to open the laptop, not as buttons.
  */
 import { StyleSheet, Text, View } from 'react-native';
+import { useMask } from '../privacy';
 import type { WeeklyDigestWire } from '../sync/types';
-import { colors, formatCurrency, formatDate, formatDelta, space, type } from '../theme';
+import {
+  formatCurrency,
+  formatDate,
+  formatDelta,
+  makeStyles,
+  space,
+  useTheme,
+} from '../theme';
 import Card from './Card';
 import Chip from './Chip';
+import MaskedText from './MaskedText';
 import MoneyText from './MoneyText';
 import SectionHeader from './SectionHeader';
 
@@ -28,14 +37,34 @@ function pctLabel(pct: number | null): string {
 }
 
 export default function WeeklyDigestCard({ digest }: Props) {
+  const { colors, type } = useTheme();
+  const styles = useStyles();
+  const { say } = useMask();
   const h = digest.happened;
   const n = digest.notable;
-  const c = digest.coming;
   const spendUp = h.spend_delta.amount > 0;
   const hasNotable =
     n.large_transactions.length + n.price_hikes.length + n.new_merchants.length > 0;
   const actions = digest.action_items;
   const actionCount = (actions?.unpaired_transfers?.count ?? 0) + (actions?.uncategorized?.count ?? 0);
+
+  // One sentence per item, so the card reads as a single element.
+  const spoken = [
+    `This week: spent ${say(formatCurrency(h.spend))}, ${say(`${formatCurrency(Math.abs(h.spend_delta.amount))} ${spendUp ? 'more' : 'less'}`)} than last week`,
+    `Income ${say(formatCurrency(h.income))}`,
+    ...n.large_transactions.slice(0, 3).map((t) => `Unusually large: ${t.merchant}, ${say(formatCurrency(t.amount))}`),
+    ...n.price_hikes.slice(0, 3).map((p) => `Possible price hike: ${p.merchant}, ${say(formatCurrency(p.latest_amount))}`),
+    ...n.new_merchants.slice(0, 3).map((m) => `First time at ${m.merchant}, ${say(formatCurrency(m.amount))}`),
+    digest.budget_status
+      ? `${digest.budget_status.on_pace} of ${digest.budget_status.lines} budget categories on pace`
+      : null,
+    digest.net_worth?.delta != null
+      ? `Net worth ${digest.net_worth.delta < 0 ? 'down' : 'up'} ${say(formatCurrency(Math.abs(digest.net_worth.delta)))}`
+      : null,
+    actionCount > 0 ? `${actionCount} item${actionCount === 1 ? '' : 's'} to tidy up on your laptop` : null,
+  ]
+    .filter(Boolean)
+    .join('. ');
 
   return (
     <>
@@ -47,15 +76,16 @@ export default function WeeklyDigestCard({ digest }: Props) {
           </Text>
         }
       />
+      <View accessible accessibilityLabel={spoken}>
       <Card>
         {/* ── Happened ─────────────────────────────────────────── */}
         <View style={styles.twoCol}>
           <View style={styles.col}>
             <Text style={type.caption}>Spent</Text>
             <MoneyText value={h.spend} size="title" style={{ marginTop: space(1) }} />
-            <Text style={[type.small, { marginTop: space(0.5), color: spendUp ? colors.expense : colors.income }]}>
+            <MaskedText style={[type.small, { marginTop: space(0.5), color: spendUp ? colors.expense : colors.income }]}>
               {formatDelta(h.spend_delta.amount)}{pctLabel(h.spend_delta.pct)} vs last week
-            </Text>
+            </MaskedText>
           </View>
           <View style={[styles.col, { alignItems: 'flex-end' }]}>
             <Text style={type.caption}>Income</Text>
@@ -73,6 +103,7 @@ export default function WeeklyDigestCard({ digest }: Props) {
                 key={cat.category}
                 label={`${cat.category} ${formatCurrency(cat.amount)}`}
                 small
+                money
                 tone={cat.delta > 0 ? 'expense' : 'neutral'}
               />
             ))}
@@ -113,23 +144,6 @@ export default function WeeklyDigestCard({ digest }: Props) {
           </>
         )}
 
-        {/* ── Coming ───────────────────────────────────────────── */}
-        {c.bills.length > 0 && (
-          <>
-            <View style={styles.divider} />
-            <Text style={type.caption}>Next two weeks</Text>
-            {c.bills.slice(0, 4).map((b, i) => (
-              <Row
-                key={`b-${b.name}-${b.date}-${i}`}
-                left={b.name}
-                sub={b.days_until <= 0 ? 'due now' : `due ${formatDate(b.date)} · in ${b.days_until}d`}
-                right={b.amount != null ? formatCurrency(b.amount) : '—'}
-                tone={b.days_until <= 3 ? colors.warning : undefined}
-              />
-            ))}
-          </>
-        )}
-
         {/* ── Budget + net worth one-liners ────────────────────── */}
         {(digest.budget_status || digest.net_worth?.delta != null) && (
           <View style={styles.divider} />
@@ -143,9 +157,9 @@ export default function WeeklyDigestCard({ digest }: Props) {
           </Text>
         )}
         {digest.net_worth?.delta != null && (
-          <Text style={[type.small, { marginTop: digest.budget_status ? space(1) : 0 }]}>
+          <MaskedText style={[type.small, { marginTop: digest.budget_status ? space(1) : 0 }]}>
             Net worth {formatDelta(digest.net_worth.delta)} since {formatDate(digest.net_worth.prior_date ?? digest.net_worth.date)}
-          </Text>
+          </MaskedText>
         )}
 
         {actionCount > 0 && (
@@ -156,23 +170,26 @@ export default function WeeklyDigestCard({ digest }: Props) {
           </Text>
         )}
       </Card>
+      </View>
     </>
   );
 }
 
 function Row({ left, sub, right, tone }: { left: string; sub: string; right: string; tone?: string }) {
+  const { type } = useTheme();
+  const styles = useStyles();
   return (
-    <View style={styles.row} accessibilityLabel={`${left}, ${right}, ${sub}`}>
+    <View style={styles.row}>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={type.body} numberOfLines={1}>{left}</Text>
-        <Text style={[type.small, tone ? { color: tone } : null]} numberOfLines={1}>{sub}</Text>
+        <MaskedText style={[type.small, tone ? { color: tone } : null]} numberOfLines={1}>{sub}</MaskedText>
       </View>
-      <Text style={[type.body, styles.tabular, tone ? { color: tone } : null]}>{right}</Text>
+      <MaskedText style={[type.body, styles.tabular, tone ? { color: tone } : null]}>{right}</MaskedText>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => ({
   twoCol: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -197,4 +214,4 @@ const styles = StyleSheet.create({
     marginTop: space(2.5),
   },
   tabular: { fontVariant: ['tabular-nums'] },
-});
+}));

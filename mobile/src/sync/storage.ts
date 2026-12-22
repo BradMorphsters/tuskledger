@@ -11,7 +11,7 @@
  *   - Mirrored finance data → SQLite (see db/sqlite.ts). Reads are
  *     hot and need indexes; SecureStore is key/value and slow.
  */
-import * as SecureStore from 'expo-secure-store';
+import { deleteItem, getItem, setItem } from '../state/keychain';
 import type { PairedHost } from './types';
 
 const KEY_TOKEN = 'tuskledger_device_token';
@@ -20,35 +20,35 @@ const KEY_CURSOR = 'tuskledger_sync_cursor';
 const KEY_DEMO_MODE = 'tuskledger_demo_mode';
 
 export async function saveToken(token: string): Promise<void> {
-  await SecureStore.setItemAsync(KEY_TOKEN, token);
+  await setItem(KEY_TOKEN, token);
 }
 
 export async function loadToken(): Promise<string | null> {
-  return SecureStore.getItemAsync(KEY_TOKEN);
+  return getItem(KEY_TOKEN);
 }
 
 export async function savePairedHost(host: PairedHost): Promise<void> {
-  await SecureStore.setItemAsync(KEY_HOST, JSON.stringify(host));
+  await setItem(KEY_HOST, JSON.stringify(host));
 }
 
 export async function loadPairedHost(): Promise<PairedHost | null> {
-  const raw = await SecureStore.getItemAsync(KEY_HOST);
+  const raw = await getItem(KEY_HOST);
   if (!raw) return null;
   try {
     return JSON.parse(raw) as PairedHost;
   } catch {
     // Corrupt blob — wipe so we don't keep failing.
-    await SecureStore.deleteItemAsync(KEY_HOST);
+    await deleteItem(KEY_HOST);
     return null;
   }
 }
 
 export async function saveCursor(cursor: string): Promise<void> {
-  await SecureStore.setItemAsync(KEY_CURSOR, cursor);
+  await setItem(KEY_CURSOR, cursor);
 }
 
 export async function loadCursor(): Promise<string | null> {
-  return SecureStore.getItemAsync(KEY_CURSOR);
+  return getItem(KEY_CURSOR);
 }
 
 /**
@@ -62,11 +62,11 @@ export async function loadCursor(): Promise<string | null> {
  * survives across app reinstalls of the same SecureStore namespace.
  */
 export async function setDemoMode(on: boolean): Promise<void> {
-  await SecureStore.setItemAsync(KEY_DEMO_MODE, on ? 'on' : 'off');
+  await setItem(KEY_DEMO_MODE, on ? 'on' : 'off');
 }
 
 export async function loadDemoMode(): Promise<boolean> {
-  return (await SecureStore.getItemAsync(KEY_DEMO_MODE)) === 'on';
+  return (await getItem(KEY_DEMO_MODE)) === 'on';
 }
 
 /**
@@ -81,9 +81,9 @@ export async function loadDemoMode(): Promise<boolean> {
  */
 export async function clearAllPairing(): Promise<void> {
   await Promise.all([
-    SecureStore.deleteItemAsync(KEY_TOKEN),
-    SecureStore.deleteItemAsync(KEY_HOST),
-    SecureStore.deleteItemAsync(KEY_CURSOR),
-    SecureStore.deleteItemAsync(KEY_DEMO_MODE),
+    deleteItem(KEY_TOKEN),
+    deleteItem(KEY_HOST),
+    deleteItem(KEY_CURSOR),
+    deleteItem(KEY_DEMO_MODE),
   ]);
 }

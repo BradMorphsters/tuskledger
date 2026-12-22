@@ -29,6 +29,14 @@ function localMonthStart(): string {
   return `${y}-${m}-01`;
 }
 
+/** First day of next month: the exclusive end of "this month", so a charge
+ *  the bank dates ahead isn't counted here and not on the Spending tab. */
+function localMonthEnd(): string {
+  const now = new Date();
+  const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-01`;
+}
+
 export interface AccountRow {
   id: number;
   name: string;
@@ -63,12 +71,14 @@ export interface TransactionRow {
   account_label: string;
 }
 
+/** Open accounts only; closed ones hold no money. */
 export async function listAccounts(): Promise<AccountRow[]> {
   const db = await getDb();
   return db.getAllAsync<AccountRow>(
     `SELECT id, name, custom_name, type, subtype, institution_name, mask,
             current_balance, available_balance, currency
      FROM accounts
+     WHERE COALESCE(status, 'active') != 'closed'
      ORDER BY type, COALESCE(custom_name, name)`,
   );
 }
@@ -94,7 +104,7 @@ export async function listTransactions(opts: {
   const params: (string | number)[] = [];
   let where = '1=1';
   if (search && search.trim()) {
-    where += ' AND (LOWER(t.name) LIKE ? OR LOWER(COALESCE(t.merchant_name, "")) LIKE ?)';
+    where += ' AND (LOWER(t.name) LIKE ? OR LOWER(COALESCE(t.merchant_name, \'\')) LIKE ?)';
     const pat = `%${search.toLowerCase()}%`;
     params.push(pat, pat);
   }
@@ -159,8 +169,8 @@ export async function currentMonthSummary(): Promise<MonthSummary> {
         SUM(CASE WHEN amount > 0 OR is_refund = 1 THEN amount ELSE 0 END) AS spending,
         COUNT(*) AS cnt
      FROM transactions
-     WHERE date >= ? AND is_transfer = 0`,
-    [start],
+     WHERE date >= ? AND date < ? AND is_transfer = 0`,
+    [start, localMonthEnd()],
   );
   const income = row?.income ?? 0;
   const spending = row?.spending ?? 0;
@@ -421,11 +431,11 @@ export async function budgetProgress(): Promise<BudgetProgress | null> {
         bc.limit_amount,
         (SELECT SUM(t.amount) FROM transactions t
           WHERE COALESCE(t.custom_category, t.category, 'Uncategorized') = bc.category
-            AND t.date >= ? AND (t.amount > 0 OR t.is_refund = 1) AND t.is_transfer = 0) AS spent
+            AND t.date >= ? AND t.date < ? AND (t.amount > 0 OR t.is_refund = 1) AND t.is_transfer = 0) AS spent
      FROM budget_categories bc
      WHERE bc.budget_id = ?
      ORDER BY bc.limit_amount DESC`,
-    [start, budget.id],
+    [start, localMonthEnd(), budget.id],
   );
   const out: BudgetProgressRow[] = rows.map((r) => {
     // Netting can take a category below zero in a month (a return bigger
@@ -443,8 +453,8 @@ export async function budgetProgress(): Promise<BudgetProgress | null> {
   out.sort((a, b) => b.pct - a.pct);
   const totalRow = await db.getFirstAsync<{ spending: number | null }>(
     `SELECT SUM(CASE WHEN amount > 0 OR is_refund = 1 THEN amount ELSE 0 END) AS spending
-     FROM transactions WHERE date >= ? AND is_transfer = 0`,
-    [start],
+     FROM transactions WHERE date >= ? AND date < ? AND is_transfer = 0`,
+    [start, localMonthEnd()],
   );
   return {
     month,
@@ -765,6 +775,7 @@ export async function listHoldings(): Promise<HoldingRow[]> {
      LEFT JOIN securities s USING (plaid_security_id)
      LEFT JOIN accounts a ON a.id = h.account_id
      WHERE COALESCE(h.institution_value, h.quantity * COALESCE(h.institution_price, s.close_price), 0) <> 0
+       AND COALESCE(a.status, 'active') != 'closed'
      ORDER BY value DESC NULLS LAST`,
   );
   return rows.map((r) => {
@@ -816,6 +827,9 @@ export async function investmentsRollup(): Promise<InvestmentsRollup> {
   //      the holdings-only number, which is what was happening — phone
   //      showed ~$517k while laptop showed ~$690k.
   //
+  // Closed accounts count in neither, as in netWorth(): the laptop zeroes
+  // a closed account's balance but keeps its last holdings rows.
+  //
   // Cash detection only applies to (1) — manual accounts don't expose a
   // cash-vs-invested split, so the laptop treats the whole balance as
   // invested, and we mirror that.
@@ -842,7 +856,9 @@ export async function investmentsRollup(): Promise<InvestmentsRollup> {
             ELSE COALESCE(h.cost_basis, 0) END) AS total_cost_basis,
         COUNT(*) AS positions
      FROM holdings h
-     LEFT JOIN securities s USING (plaid_security_id)`,
+     LEFT JOIN securities s USING (plaid_security_id)
+     LEFT JOIN accounts a ON a.id = h.account_id
+     WHERE COALESCE(a.status, 'active') != 'closed'`,
   );
   const manual = await db.getFirstAsync<{ manual_total: number | null }>(
     // != 0 (not > 0): still skips zero-balance stubs, but a NEGATIVE
@@ -851,6 +867,7 @@ export async function investmentsRollup(): Promise<InvestmentsRollup> {
     `SELECT COALESCE(SUM(COALESCE(current_balance, 0)), 0) AS manual_total
      FROM accounts
      WHERE type = 'investment'
+       AND COALESCE(status, 'active') != 'closed'
        AND id NOT IN (SELECT DISTINCT account_id FROM holdings)
        AND COALESCE(current_balance, 0) != 0`,
   );
@@ -885,9 +902,11 @@ export interface NetWorthPoint {
 
 export async function netWorthHistory(days = 90): Promise<NetWorthPoint[]> {
   const db = await getDb();
-  const cutoff = new Date(Date.now() - days * 86400000)
-    .toISOString()
-    .slice(0, 10);
+  // Snapshot dates are local calendar days, so the cutoff is one too.
+  const now = new Date();
+  const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const cutoff = `${from.getFullYear()}-${pad(from.getMonth() + 1)}-${pad(from.getDate())}`;
   return db.getAllAsync<NetWorthPoint>(
     `SELECT date, net_worth FROM net_worth_snapshots
      WHERE date >= ?

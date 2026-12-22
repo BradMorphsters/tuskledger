@@ -218,6 +218,10 @@ vi.mock('../api/client', () => ({
     total_monthly_payments: 0, count: 0,
   })),
 
+  // Saved page answers
+  getPlanInputs:             vi.fn(() => Promise.resolve({ retirement: null, tax_rates: null, loans: null, updated_at: null })),
+  savePlanInputs:            vi.fn(() => Promise.resolve({})),
+
   // Loans
   getLoans:                  vi.fn(() => Promise.resolve([])),
   getLoanAmortization:       vi.fn(() => Promise.resolve({ schedule: [] })),

@@ -36,7 +36,7 @@ export default function TradingTaxPage() {
             <h1 style={{ margin: 0, fontSize: 24, fontWeight: 600 }}>Trading Tax</h1>
             <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
               Realized capital gains, wash-sale detection, and hold-to-long-term
-              opportunities across all your investment accounts.
+              opportunities across your taxable investment accounts.
             </p>
           </div>
         </div>
@@ -52,7 +52,7 @@ export default function TradingTaxPage() {
             }}
             title="Scope the displayed matches and positions to one account. Wash-sale detection still considers all accounts (IRS rule)."
           >
-            <option value="">All investment accounts</option>
+            <option value="">All taxable accounts</option>
             {investmentAccounts.map(a => (
               <option key={a.id} value={a.id}>
                 {a.custom_name || a.name}

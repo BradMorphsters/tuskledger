@@ -4,7 +4,9 @@
  * and the filter row on Transactions (via `selected` + onPress).
  */
 import { Pressable, StyleSheet, Text, TextStyle, ViewStyle } from 'react-native';
-import { colors, space } from '../theme';
+import { haptic } from '../haptics';
+import { useMask } from '../privacy';
+import { type Palette, space, useTheme } from '../theme';
 
 type Tone = 'income' | 'expense' | 'accent' | 'warning' | 'neutral';
 
@@ -15,24 +17,26 @@ interface Props {
   selected?: boolean;
   onPress?: () => void;
   small?: boolean;
+  /** The label holds a figure: mask it while amounts are hidden. */
+  money?: boolean;
   style?: ViewStyle;
 }
 
-const toneFg: Record<Tone, string> = {
+const toneFg = (colors: Palette): Record<Tone, string> => ({
   income: colors.income,
   expense: colors.expense,
   accent: colors.accent,
   warning: colors.warning,
   neutral: colors.textMuted,
-};
+});
 
-const toneBg: Record<Tone, string> = {
+const toneBg = (colors: Palette): Record<Tone, string> => ({
   income: colors.incomeBg,
   expense: colors.expenseBg,
   accent: colors.accentBg,
   warning: colors.warningBg,
   neutral: colors.surfaceElevated,
-};
+});
 
 export default function Chip({
   label,
@@ -40,15 +44,18 @@ export default function Chip({
   selected,
   onPress,
   small = false,
+  money = false,
   style,
 }: Props) {
+  const { colors } = useTheme();
+  const { hidden, mask, say } = useMask();
   const isFilter = selected !== undefined;
   const bg = isFilter
     ? selected ? colors.accentBg : colors.surface
-    : toneBg[tone];
+    : toneBg(colors)[tone];
   const fg = isFilter
     ? selected ? colors.accent : colors.textMuted
-    : toneFg[tone];
+    : toneFg(colors)[tone];
   const borderColor = isFilter
     ? selected ? colors.accent : colors.border
     : 'transparent';
@@ -62,16 +69,19 @@ export default function Chip({
 
   const body = (
     <Text style={textStyle} numberOfLines={1}>
-      {label}
+      {money ? mask(label) : label}
     </Text>
   );
 
   if (onPress) {
     return (
       <Pressable
-        onPress={onPress}
+        onPress={() => {
+          if (isFilter) haptic.selection();
+          onPress();
+        }}
         accessibilityRole="button"
-        accessibilityLabel={label}
+        accessibilityLabel={money ? say(label) : label}
         accessibilityState={isFilter ? { selected: !!selected } : undefined}
         hitSlop={6}
         style={({ pressed }) => [
@@ -87,6 +97,7 @@ export default function Chip({
   return (
     <Pressable
       disabled
+      accessibilityLabel={money && hidden ? say(label) : undefined}
       style={[
         styles.chip,
         small && styles.small,

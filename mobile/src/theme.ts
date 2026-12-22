@@ -1,5 +1,6 @@
 /**
- * Design system — dark-first, warm-gold brand.
+ * Design system — dark-first, warm-gold brand, with a matching light
+ * palette (warm off-white page, white cards, a deeper gold).
  *
  * Consistent with the laptop UI's general feel (warm neutrals,
  * money-positive green, money-negative red) without being a literal
@@ -11,8 +12,46 @@
  *     components/MoneyText) so columns of figures align.
  *   - Section labels are 11pt UPPERCASE letterspaced captions.
  *   - Screen padding 20, card padding 16, card radius 16.
+ *   - Colours are never imported directly. Components read them from
+ *     useTheme(), stylesheets are built with makeStyles(), and plain
+ *     helpers take a Palette argument, so everything follows the scheme.
+ *   - Every text colour is at least 4.5:1 on bg, surface and
+ *     surfaceElevated in both palettes. Re-check when changing one.
  */
-export const colors = {
+import { StyleSheet, useColorScheme } from 'react-native';
+import { Easing } from 'react-native-reanimated';
+import { useThemeStore } from './state/themeStore';
+
+export type Scheme = 'light' | 'dark';
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export type Palette = {
+  // Surfaces
+  bg: string;
+  surface: string;
+  surfaceElevated: string;
+  border: string;
+  borderSubtle: string;
+  // Text
+  text: string;
+  textMuted: string;
+  textFaint: string;
+  // Brand + semantics
+  accent: string;
+  income: string;
+  expense: string;
+  warning: string;
+  link: string;
+  // Subtle alpha tints for chips / badges / soft banners
+  accentBg: string;
+  incomeBg: string;
+  expenseBg: string;
+  warningBg: string;
+  /** Text/icon color when sitting on an accent- or warning-filled surface. */
+  onAccent: string;
+};
+
+export const darkColors: Palette = {
   // Surfaces
   bg: '#0e0f12',
   surface: '#16181d',
@@ -23,7 +62,7 @@ export const colors = {
   // Text
   text: '#f3f4f6',
   textMuted: '#9aa0a6',
-  textFaint: '#6b7280',
+  textFaint: '#828996',
 
   // Brand + semantics
   accent: '#c9a86a', // tusk warm gold
@@ -38,8 +77,48 @@ export const colors = {
   expenseBg: 'rgba(239, 111, 108, 0.13)',
   warningBg: 'rgba(255, 180, 84, 0.12)',
 
-  /** Text/icon color when sitting on an accent-filled surface. */
   onAccent: '#0e0f12',
+};
+
+export const lightColors: Palette = {
+  // Surfaces
+  bg: '#f8f5ef',
+  surface: '#ffffff',
+  surfaceElevated: '#f1ece2',
+  border: '#ddd5c6',
+  borderSubtle: '#e9e3d7',
+
+  // Text
+  text: '#1f1b14',
+  textMuted: '#5c5547',
+  textFaint: '#6b6454',
+
+  // Brand + semantics
+  accent: '#7f5c14', // tusk gold, deepened until it reads as text on cream
+  income: '#116845',
+  expense: '#b3261e',
+  warning: '#8a4f00',
+  link: '#1d5bb8',
+
+  // Subtle alpha tints for chips / badges / soft banners
+  accentBg: 'rgba(127, 92, 20, 0.12)',
+  incomeBg: 'rgba(17, 104, 69, 0.10)',
+  expenseBg: 'rgba(179, 38, 30, 0.09)',
+  warningBg: 'rgba(138, 79, 0, 0.12)',
+
+  onAccent: '#ffffff',
+};
+
+/** One-off colours that don't earn a Palette slot. */
+export const extraColors: Record<Scheme, { violet: string; iconCutout: string }> = {
+  dark: {
+    violet: '#b48ce0', // 5th asset class on the allocation bar
+    iconCutout: 'rgba(0,0,0,0.45)', // dots punched out of a filled tab icon
+  },
+  light: {
+    violet: '#7a4fb0',
+    iconCutout: 'rgba(255,255,255,0.75)',
+  },
 };
 
 export const radius = { sm: 8, md: 12, lg: 16, xl: 20 };
@@ -55,7 +134,33 @@ export const layout = {
   minTouch: 44,
 };
 
-export const type = {
+/** Durations in ms, plus spring / easing presets for reanimated. */
+export const motion = {
+  fast: 150,
+  base: 250,
+  slow: 400,
+  spring: {
+    /** Quick settle, no visible bounce: toggles, presses, selection. */
+    snappy: { damping: 26, stiffness: 320, mass: 0.9 },
+    /** Softer, a touch of life: sheets and cards moving into place. */
+    gentle: { damping: 20, stiffness: 160, mass: 1 },
+  },
+  easing: {
+    /** Entrances and value changes. */
+    out: Easing.bezier(0.22, 1, 0.36, 1),
+    /** On-screen moves that both start and stop. */
+    inOut: Easing.bezier(0.65, 0, 0.35, 1),
+  },
+};
+
+/**
+ * Dynamic Type cap for hero/display numerals and screen titles. They are
+ * already large, so past this they clip instead of getting more readable.
+ * Body text is deliberately left uncapped.
+ */
+export const maxDisplayFontScale = 1.3;
+
+const makeType = (colors: Palette) => ({
   /** Hero money numeral — net worth, portfolio value. */
   hero: {
     fontSize: 34,
@@ -82,7 +187,50 @@ export const type = {
     textTransform: 'uppercase' as const,
   },
   mono: { fontFamily: 'Courier', fontSize: 14, color: colors.text },
+});
+
+export type TypeScale = ReturnType<typeof makeType>;
+
+export interface Theme {
+  scheme: Scheme;
+  colors: Palette;
+  type: TypeScale;
+}
+
+// Built once so useTheme() returns a stable reference per scheme and is
+// safe to list in hook dependency arrays.
+const themes: Record<Scheme, Theme> = {
+  dark: { scheme: 'dark', colors: darkColors, type: makeType(darkColors) },
+  light: { scheme: 'light', colors: lightColors, type: makeType(lightColors) },
 };
+
+/** Active theme. Re-renders when iOS or the Appearance setting changes. */
+export function useTheme(): Theme {
+  const preference = useThemeStore((s) => s.preference);
+  const system = useColorScheme();
+  if (preference !== 'system') return themes[preference];
+  return themes[system === 'light' ? 'light' : 'dark'];
+}
+
+/**
+ * Theme-aware StyleSheet.create. Call at module level, use the returned
+ * hook in the component:
+ *
+ *   const useStyles = makeStyles(({ colors }) => ({
+ *     card: { backgroundColor: colors.surface },
+ *   }));
+ *
+ * Each scheme's sheet is created on first use and then reused.
+ */
+export function makeStyles<T extends StyleSheet.NamedStyles<T>>(
+  factory: (t: Theme) => T,
+): () => T {
+  const cache: Partial<Record<Scheme, T>> = {};
+  return function useStyles() {
+    const theme = useTheme();
+    return (cache[theme.scheme] ??= StyleSheet.create(factory(theme)));
+  };
+}
 
 export function formatCurrency(n: number | null | undefined): string {
   if (n == null || isNaN(n)) return '—';
@@ -130,7 +278,7 @@ function localIso(d: Date): string {
 export function formatDayLabel(iso: string): string {
   const now = new Date();
   if (iso === localIso(now)) return 'Today';
-  const yesterday = new Date(now.getTime() - 86400000);
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (iso === localIso(yesterday)) return 'Yesterday';
   const [y, m, d] = iso.split('-').map((s) => parseInt(s, 10));
   if (!y || !m || !d) return iso;
@@ -141,7 +289,9 @@ export function formatDayLabel(iso: string): string {
 
 export function formatRelative(iso: string | null): string {
   if (!iso) return 'never';
-  const t = new Date(iso).getTime();
+  // The laptop sends UTC without a zone, which JS would read as local time.
+  const naive = /T\d/.test(iso) && !/(Z|[+-]\d{2}:?\d{2})$/i.test(iso);
+  const t = new Date(naive ? `${iso}Z` : iso).getTime();
   if (isNaN(t)) return iso;
   const diffSec = Math.floor((Date.now() - t) / 1000);
   if (diffSec < 60) return 'just now';

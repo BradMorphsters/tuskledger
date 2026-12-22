@@ -1447,7 +1447,7 @@ def cash_flow_forecast(
     # field stays for callers that want just the change.
     starting_cash = (
         db.query(func.coalesce(func.sum(Account.current_balance), 0.0))
-        .filter(Account.type.in_(("depository", "checking", "savings")))
+        .filter(Account.type.in_(("depository", "checking", "savings")), Account.status != "closed")
         .scalar()
         or 0.0
     )
@@ -3205,7 +3205,7 @@ def cashflow_calendar(
     # available emergency runway).
     starting_cash = sum(
         float(a.current_balance or 0)
-        for a in db.query(Account).filter(Account.type == "depository").all()
+        for a in db.query(Account).filter(Account.type == "depository", Account.status != "closed").all()
     )
 
     return {

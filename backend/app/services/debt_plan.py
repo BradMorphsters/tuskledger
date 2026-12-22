@@ -148,8 +148,12 @@ def simulate(
     extra: float = 0.0,
     start_date: Optional[datetime.date] = None,
     max_months: int = 600,
+    rollover: bool = True,
 ) -> dict:
     """Month-by-month payoff of every debt under one strategy.
+
+    `rollover=False` spends only `extra`: a finished loan's payment stops, as
+    it does on the current schedule.
 
     Returns months to debt-free, the date, total interest and amount paid,
     when each loan is fully paid off (in order), and a monthly series of
@@ -182,7 +186,7 @@ def simulate(
     while any(p["balance"] > 0.01 for p in pieces) and month < max_months:
         month += 1
         pool = extra
-        if use_pool:
+        if use_pool and rollover:
             # Rollover: payments of pieces already paid off keep going to debt.
             pool += sum(p["payment"] for p in pieces if p["paid_off_month"] is not None)
         paid_this_month = 0.0
@@ -195,7 +199,7 @@ def simulate(
             p["balance"] = due - pay
             total_interest += interest
             paid_this_month += pay
-            if pay < p["payment"] and use_pool:
+            if pay < p["payment"] and use_pool and rollover:
                 pool += p["payment"] - pay   # a final partial payment frees the rest
         focus = None
         if use_pool and pool > 0.005:

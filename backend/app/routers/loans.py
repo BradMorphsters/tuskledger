@@ -62,6 +62,16 @@ def _parse_loan_id(loan_id: str) -> tuple[str, int]:
     raise HTTPException(400, f"Invalid loan id '{loan_id}'. Expected acct-N or liab-N.")
 
 
+def _owed_and_credit(balance: Optional[float]) -> tuple[float, float]:
+    """(what is still owed, what the lender owes back).
+
+    Liability balances are positive when money is owed, so a negative one is
+    an overpaid loan: nothing left to pay, and a credit to report.
+    """
+    balance = float(balance or 0.0)
+    return max(balance, 0.0), round(max(-balance, 0.0), 2)
+
+
 def _subtype_for_manual(asset_type: str) -> str:
     """Map ManualAsset.type → loan-page subtype keyword."""
     return {
@@ -87,7 +97,7 @@ def _mortgage_terms(acct: Account, md: Optional[MortgageDetail]) -> tuple[Option
         return rate, total, 0.0, None
     inferred = infer_mortgage_pi(
         md.origination_principal_amount, md.origination_date, rate,
-        abs(acct.current_balance or 0.0), loan_term=md.loan_term, maturity_date=md.maturity_date,
+        _owed_and_credit(acct.current_balance)[0], loan_term=md.loan_term, maturity_date=md.maturity_date,
     )
     if inferred and 0 < inferred["pi_payment"] <= total + 0.5:
         return rate, inferred["pi_payment"], round(max(total - inferred["pi_payment"], 0.0), 2), inferred
@@ -125,7 +135,7 @@ def _resolve_loan(
         acct = db.query(Account).filter_by(id=num_id).first()
         if not acct:
             raise HTTPException(404, "Account not found")
-        principal = abs(acct.current_balance or 0.0)
+        principal, credit = _owed_and_credit(acct.current_balance)
         loan_meta = {
             "id": loan_id,
             "name": acct.custom_name or acct.name,
@@ -147,7 +157,7 @@ def _resolve_loan(
         liab = db.query(ManualAsset).filter_by(id=num_id).first()
         if not liab or liab.side != "liability":
             raise HTTPException(404, "Liability not found")
-        principal = abs(liab.current_value or 0.0)
+        principal, credit = _owed_and_credit(liab.current_value)
         loan_meta = {
             "id": loan_id,
             "name": liab.name,
@@ -158,14 +168,18 @@ def _resolve_loan(
         default_rate, default_payment, tranches = _manual_terms(liab)
         if tranches:
             loan_meta["tranches"] = tranches
+    if credit:
+        loan_meta["credit_balance"] = credit
 
     rate = rate_override if rate_override is not None else default_rate
+    payment = payment_override if payment_override is not None else default_payment
+    if principal <= 0:  # nothing left to pay, so missing terms don't matter
+        return principal, rate or 0.0, payment or 0.0, loan_meta, md
     if rate is None:
         raise HTTPException(
             400,
             "Loan has no interest rate on file. Pass rate_override (e.g. 0.0625 for 6.25%).",
         )
-    payment = payment_override if payment_override is not None else default_payment
     if payment is None:
         raise HTTPException(
             400,
@@ -215,18 +229,19 @@ def list_loans(db: Session = Depends(get_db)):
             .first()
         )
         rate, payment, escrow, inferred = _mortgage_terms(acct, md)
+        owed, credit = _owed_and_credit(acct.current_balance)
         months_remaining = None
-        if rate and payment and acct.current_balance:
-            months_remaining = compute_remaining_months(
-                abs(acct.current_balance), rate, payment
-            )
+        if rate and payment and owed:
+            months_remaining = compute_remaining_months(owed, rate, payment)
         out.append({
             "id": f"{_ACCT}{acct.id}",
             "source": "account",
             "name": acct.custom_name or acct.name,
             "type": acct.type,
             "subtype": acct.subtype,
-            "balance": abs(acct.current_balance or 0.0),
+            "balance": owed,
+            # Above zero when the loan is overpaid: the lender owes this back.
+            "credit_balance": credit,
             "interest_rate": rate,
             "monthly_payment": payment,
             "months_remaining": months_remaining,
@@ -252,15 +267,18 @@ def list_loans(db: Session = Depends(get_db)):
     )
     for liab in liab_rows:
         rate, payment, tranches = _manual_terms(liab)
+        owed, credit = _owed_and_credit(liab.current_value)
         months_remaining = maturity = None
-        if tranches:
+        if not owed:
+            pass  # paid off
+        elif tranches:
             sched = compute_tranche_schedule(tranches)
             months_remaining = len(sched) or None
             maturity = sched[-1]["date"] if sched else None
-        elif rate is not None and payment and liab.current_value:
-            months_remaining = compute_remaining_months(abs(liab.current_value), rate, payment)
+        elif rate is not None and payment:
+            months_remaining = compute_remaining_months(owed, rate, payment)
             if months_remaining and months_remaining < 1200:
-                sched = compute_schedule(abs(liab.current_value), rate, payment)
+                sched = compute_schedule(owed, rate, payment)
                 maturity = sched[-1]["date"] if sched else None
             else:
                 months_remaining = None
@@ -270,7 +288,8 @@ def list_loans(db: Session = Depends(get_db)):
             "name": liab.name,
             "type": "loan",
             "subtype": _subtype_for_manual(liab.type),
-            "balance": abs(liab.current_value or 0.0),
+            "balance": owed,
+            "credit_balance": credit,
             # Stored loan terms (migration 0023). When unset, the Loans
             # page shows its override inputs so the user can type them.
             "interest_rate": rate,
@@ -550,6 +569,39 @@ def _monthly_take_home(db: Session, days: int = 90) -> Optional[float]:
     return round(total / (days / 30.4375), 2) if total > 0 else None
 
 
+def collect_debts(db: Session, overrides: dict) -> tuple[list[dict], list[dict]]:
+    """(debts for services/debt_plan.py, loans left out for want of terms)."""
+    def _num(v):
+        try:
+            return float(v) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+    debts, excluded = [], []
+    for loan in list_loans(db)["loans"]:
+        if (loan.get("balance") or 0) <= 0.01:
+            continue
+        raw = overrides.get(loan["id"]) if isinstance(overrides.get(loan["id"]), dict) else {}
+        o = {k: v for k, v in (("rate", _num(raw.get("rate"))), ("payment", _num(raw.get("payment")))) if v is not None}
+        try:
+            principal, rate, payment, meta, _md = _resolve_loan(
+                loan["id"], db, o.get("rate"), o.get("payment"))
+        except HTTPException:
+            excluded.append({"id": loan["id"], "name": loan["name"],
+                             "reason": "No interest rate or monthly payment on file"})
+            continue
+        tranches = meta.get("tranches") if not o else None
+        pieces = ([{"label": t.get("label"), "balance": t["balance"], "rate": t["rate"], "payment": t["payment"]}
+                   for t in tranches] if tranches
+                  else [{"label": loan["name"], "balance": principal, "rate": rate, "payment": payment}])
+        debts.append({
+            "id": loan["id"], "name": loan["name"], "kind": loan.get("subtype"),
+            "balance": loan.get("balance"),
+            "escrow": meta.get("escrow_monthly", 0.0) if not o else 0.0,
+            "pieces": pieces,
+        })
+    return debts, excluded
+
+
 @router.get("/summary")
 def loans_summary(
     extra: float = Query(0.0, ge=0, le=100000, description="Extra $/month to put toward debt in the avalanche/snowball plans"),
@@ -578,34 +630,7 @@ def loans_summary(
     if not isinstance(ov, dict):
         raise HTTPException(400, "overrides must be a JSON object")
 
-    def _num(v):
-        try:
-            return float(v) if v not in (None, "") else None
-        except (TypeError, ValueError):
-            return None
-    debts, excluded = [], []
-    for loan in list_loans(db)["loans"]:
-        if (loan.get("balance") or 0) <= 0.01:
-            continue
-        raw = ov.get(loan["id"]) if isinstance(ov.get(loan["id"]), dict) else {}
-        o = {k: v for k, v in (("rate", _num(raw.get("rate"))), ("payment", _num(raw.get("payment")))) if v is not None}
-        try:
-            principal, rate, payment, meta, _md = _resolve_loan(
-                loan["id"], db, o.get("rate"), o.get("payment"))
-        except HTTPException:
-            excluded.append({"id": loan["id"], "name": loan["name"],
-                             "reason": "No interest rate or monthly payment on file"})
-            continue
-        tranches = meta.get("tranches") if not o else None
-        pieces = ([{"label": t.get("label"), "balance": t["balance"], "rate": t["rate"], "payment": t["payment"]}
-                   for t in tranches] if tranches
-                  else [{"label": loan["name"], "balance": principal, "rate": rate, "payment": payment}])
-        debts.append({
-            "id": loan["id"], "name": loan["name"], "kind": loan.get("subtype"),
-            "balance": loan.get("balance"),
-            "escrow": meta.get("escrow_monthly", 0.0) if not o else 0.0,
-            "pieces": pieces,
-        })
+    debts, excluded = collect_debts(db, ov)
     result = summarize_debts(
         debts, extra=extra, monthly_income=_monthly_take_home(db),
         exclude_from_plan={x.strip() for x in (exclude or "").split(",") if x.strip()},

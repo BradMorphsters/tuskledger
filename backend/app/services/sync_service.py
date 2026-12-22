@@ -1074,7 +1074,7 @@ def take_net_worth_snapshot(db: Session):
 
     Includes both Plaid-synced accounts (depository / investment as assets,
     credit / loan as liabilities) AND user-tracked manual assets (homes,
-    vehicles, etc.) which always count as assets.
+    vehicles, etc.) and manual liabilities, by their `side`.
     """
     from app.models import ManualAsset
     today = datetime.date.today()
@@ -1090,7 +1090,9 @@ def take_net_worth_snapshot(db: Session):
         if acc.type in ("depository", "investment"):
             total_assets += acc.current_balance
         elif acc.type in ("credit", "loan"):
-            total_liabilities += abs(acc.current_balance)
+            # Positive is money owed. Below zero the loan or card was
+            # overpaid, which lowers what is owed.
+            total_liabilities += acc.current_balance
 
     for ma in manual_assets:
         # Namespace manual asset balances under "manual:<id>" so they don't
@@ -1098,7 +1100,7 @@ def take_net_worth_snapshot(db: Session):
         # assets or liabilities based on `side`.
         balances[f"manual:{ma.id}"] = ma.current_value
         if (ma.side or "asset") == "liability":
-            total_liabilities += abs(ma.current_value or 0.0)
+            total_liabilities += ma.current_value or 0.0
         else:
             total_assets += ma.current_value or 0.0
 

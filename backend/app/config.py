@@ -122,6 +122,10 @@ class Settings(BaseSettings):
     # Where per-earner corrections (nickname, schedule, amount) are stored:
     # one small JSON file per database. Default: backend/var/pay_schedules/.
     PAY_SCHEDULE_DIR: str = ""
+    # Where the saved answers of the Retirement, Trading Tax and Loans pages
+    # are stored: one small JSON file per database. Default:
+    # backend/var/plan_inputs/.
+    PLAN_INPUTS_DIR: str = ""
 
     # ── Long-term-hold research layer ─────────────────────────────
     # Directory holding the PII-free research files (<domain>.research.json)

@@ -28,6 +28,7 @@ from app.services.trading_tax import (
     compute_realized_pnl,
     estimate_tax_owed,
     harvest_candidates,
+    is_tax_advantaged,
     lt_savings_per_position,
     simulate_hypothetical_sell,
     top_winners_losers,
@@ -44,6 +45,19 @@ def _account_display_name(account: Account) -> str:
     return account.custom_name or account.name
 
 
+def _current_holdings(holdings: list[Holding]) -> list[Holding]:
+    """Leave out closed accounts, as Net Worth and the account list do."""
+    return [h for h in holdings if not (h.account and h.account.status == "closed")]
+
+
+def _tax_advantaged_ids(db: Session) -> frozenset[int]:
+    """Investment accounts whose sales aren't taxed."""
+    return frozenset(
+        a.id for a in db.query(Account).filter(Account.type == "investment").all()
+        if is_tax_advantaged(a.tax_bucket, a.subtype)
+    )
+
+
 @router.get("/holdings", response_model=List[HoldingOut])
 def list_holdings(
     db: Session = Depends(get_db),
@@ -52,7 +66,7 @@ def list_holdings(
     q = db.query(Holding).options(joinedload(Holding.security), joinedload(Holding.account))
     if account_id is not None:
         q = q.filter(Holding.account_id == account_id)
-    holdings = q.all()
+    holdings = _current_holdings(q.all())
 
     out: list[HoldingOut] = []
     for h in holdings:
@@ -135,7 +149,7 @@ def investments_summary(db: Session = Depends(get_db)):
     definition). This makes "gain/loss" honest — you don't see $0 of gain
     on $117k of cash watering down per-account performance numbers.
     """
-    holdings = (
+    holdings = _current_holdings(
         db.query(Holding)
         .options(joinedload(Holding.security), joinedload(Holding.account))
         .all()
@@ -222,6 +236,7 @@ def investments_summary(db: Session = Depends(get_db)):
         db.query(Account)
         .filter(
             Account.type == 'investment',
+            Account.status != "closed",
             ~Account.id.in_(investment_account_ids_with_holdings)
                 if investment_account_ids_with_holdings else True,
         )
@@ -379,6 +394,12 @@ def trading_tax(
 ):
     """YTD trading-tax dashboard data.
 
+    Everything about gains and tax covers TAXABLE accounts only
+    (`excludes_tax_advantaged`, `excluded_account_count`): sales inside a
+    401(k), IRA or HSA aren't taxed. Asking for such an account by id returns
+    its sales with zero tax and `tax_advantaged: true`. Wash-sale detection
+    still sees every account's buys.
+
     Returns:
       summary: {st_gain, st_loss, st_net, lt_gain, lt_loss, lt_net,
                 wash_sale_disallowed, net_realized, ...}
@@ -439,7 +460,11 @@ def trading_tax(
             "account_id": r.account_id,
         })
 
-    pnl = compute_realized_pnl(txns, as_of=today, wash_sale_scope=wash_sale_scope)
+    advantaged = _tax_advantaged_ids(db)
+    pnl = compute_realized_pnl(
+        txns, as_of=today, wash_sale_scope=wash_sale_scope,
+        tax_advantaged_account_ids=advantaged,
+    )
 
     # LOT-BASIS FIX: the calculator now sees full history, so restrict
     # the reported matches (Form 8949 rows + headline gains) to sells
@@ -453,12 +478,13 @@ def trading_tax(
         if start <= m.sell_date <= end
     ]
     open_full = pnl["open_positions"]
-    if account_id is not None:
-        matches_view = [m for m in matches_full if m.account_id == account_id]
-        open_view = [p for p in open_full if p.account_id == account_id]
-    else:
-        matches_view = matches_full
-        open_view = open_full
+
+    def in_view(aid: Optional[int]) -> bool:
+        return aid not in advantaged if account_id is None else aid == account_id
+
+    tax_advantaged = account_id in advantaged
+    matches_view = [m for m in matches_full if in_view(m.account_id)]
+    open_view = [p for p in open_full if in_view(p.account_id)]
 
     # Recompute summary on the visible matches so the headline numbers
     # match what the user can see (otherwise filtering to one account
@@ -475,7 +501,7 @@ def trading_tax(
         open_position_txn_ids=pnl.get("open_lot_txn_ids"),
     )
     tax = estimate_tax_owed(
-        summary_view,
+        {} if tax_advantaged else summary_view,  # nothing to tax
         ordinary_marginal_rate=ordinary_marginal_rate,
         ltcg_rate=ltcg_rate,
         state_rate=state_rate,
@@ -490,7 +516,9 @@ def trading_tax(
     # traders: how much could I deploy without selling anything?
     price_map: dict[str, float] = {}
     cash_by_account_id: dict[int, float] = {}
-    holdings = db.query(Holding).options(joinedload(Holding.security)).all()
+    holdings = _current_holdings(
+        db.query(Holding).options(joinedload(Holding.security), joinedload(Holding.account)).all()
+    )
     for h in holdings:
         if h.security and h.security.ticker_symbol and h.institution_price:
             price_map[h.security.ticker_symbol] = h.institution_price
@@ -499,7 +527,7 @@ def trading_tax(
                 cash_by_account_id.get(h.account_id, 0.0) + h.institution_value
             )
     lt_save = lt_savings_per_position(
-        open_view,
+        [] if tax_advantaged else open_view,
         price_map,
         ordinary_marginal_rate=ordinary_marginal_rate,
         ltcg_rate=ltcg_rate,
@@ -591,22 +619,8 @@ def trading_tax(
     # TAXABLE accounts (TLH only helps in taxable; loss in 401k/IRA
     # is wasted shelter). Uses the existing price_map for current
     # market value and a recent_buy_dates lookup for wash-safety.
-    taxable_account_ids = {
-        a.id for a in db.query(Account).filter(
-            Account.tax_bucket == "taxable"
-        ).all()
-    }
-    # If no accounts are tagged taxable, fall back to brokerage
-    # subtype as a heuristic — many users haven't tagged tax_bucket
-    # explicitly but their Robinhood-style accounts are clearly taxable.
-    if not taxable_account_ids:
-        taxable_account_ids = {
-            a.id for a in db.query(Account).filter(
-                Account.subtype == "brokerage"
-            ).all()
-        }
     taxable_open_positions = [
-        p for p in open_view if p.account_id in taxable_account_ids
+        p for p in open_view if p.account_id not in advantaged
     ]
     # Build recent buy dates per symbol from the matches we already
     # have visibility into (within past 30 days). Approximate but good
@@ -672,6 +686,11 @@ def trading_tax(
         ],
         "cross_account_wash_count": cross_account_wash_count,
         "is_account_filtered": account_id is not None,
+        # The selected account's sales aren't taxed (401(k), IRA, HSA).
+        "tax_advantaged": tax_advantaged,
+        # The all-accounts view leaves those accounts out, and how many.
+        "excludes_tax_advantaged": account_id is None,
+        "excluded_account_count": len(advantaged) if account_id is None else 0,
         "wash_sale_scope": wash_sale_scope,
         # Data-quality flag: sells the calculator couldn't match to a buy
         # lot (missing imported buys). Their proceeds are reported at zero
@@ -682,7 +701,7 @@ def trading_tax(
             {**u, "sell_date": u["sell_date"].isoformat()}
             for u in pnl.get("unmatched_sells", [])
             if start <= u["sell_date"] <= end
-            and (account_id is None or u["account_id"] == account_id)
+            and in_view(u["account_id"])
         ],
     }
 
@@ -706,7 +725,7 @@ def _wash_watch_for(db: Session, pnl: dict, txns: list, holdings: list, today: d
     last_prices = {s.plaid_security_id: s.close_price for s in securities if s.close_price}
     security_types = {s.plaid_security_id: s.type for s in securities}
     accounts = {
-        a.id: {"name": _account_display_name(a), "tax_bucket": a.tax_bucket}
+        a.id: {"name": _account_display_name(a), "tax_bucket": a.tax_bucket, "subtype": a.subtype}
         for a in db.query(Account).filter(Account.type == "investment").all()
     }
     return build_wash_watch(
@@ -872,8 +891,9 @@ def trading_tax_form_8949(
     wash-sale adjustment — i.e. proceeds - basis + adjustment, which
     nets to $0 for a fully-disallowed loss.
 
-    Filter behavior matches /trading-tax: account_id scopes the export
-    to one account; wash_sale_scope picks all_accounts vs per_account
+    Filter behavior matches /trading-tax: tax-advantaged accounts are left
+    out (their sales don't belong on the form, so asking for one by id
+    exports no rows); account_id scopes the export to one account; wash_sale_scope picks all_accounts vs per_account
     vs selected_accounts.
     """
     today = datetime.date.today()
@@ -910,9 +930,16 @@ def trading_tax_form_8949(
             "plaid_investment_transaction_id": r.plaid_investment_transaction_id,
             "account_id": r.account_id,
         })
-    pnl = compute_realized_pnl(txns, as_of=today, wash_sale_scope=wash_sale_scope)
+    advantaged = _tax_advantaged_ids(db)
+    pnl = compute_realized_pnl(
+        txns, as_of=today, wash_sale_scope=wash_sale_scope,
+        tax_advantaged_account_ids=advantaged,
+    )
 
-    matches = [m for m in pnl["matches"] if start <= m.sell_date <= end]
+    matches = [
+        m for m in pnl["matches"]
+        if start <= m.sell_date <= end and m.account_id not in advantaged
+    ]
     if account_id is not None:
         matches = [m for m in matches if m.account_id == account_id]
 

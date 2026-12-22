@@ -4,7 +4,7 @@
  */
 import { ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { space, type } from '../theme';
+import { space, useTheme } from '../theme';
 
 interface Props {
   label: string;
@@ -14,6 +14,7 @@ interface Props {
 }
 
 export default function SectionHeader({ label, right, topGap = true }: Props) {
+  const { type } = useTheme();
   return (
     <View style={[styles.row, topGap && styles.topGap]}>
       <Text style={type.caption}>{label}</Text>

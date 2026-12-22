@@ -11,6 +11,7 @@ import {
   termColor,
   gainLossColor,
   formatHoldingPeriod,
+  taxCoverageNote,
 } from './TradingTax'
 
 describe('termColor', () => {
@@ -39,6 +40,24 @@ describe('gainLossColor', () => {
 
   it('routes zero to muted (neither win nor loss)', () => {
     expect(gainLossColor(0)).toBe('var(--text-muted)')
+  })
+})
+
+describe('taxCoverageNote', () => {
+  it('says a retirement account is not taxed', () => {
+    expect(taxCoverageNote({ tax_advantaged: true }).title).toMatch(/not taxed/i)
+  })
+
+  it('counts the accounts left out of the default view', () => {
+    const note = n => taxCoverageNote({ excludes_tax_advantaged: true, excluded_account_count: n })
+    expect(note(1).body).toMatch(/^1 retirement or HSA account is/)
+    expect(note(3).body).toMatch(/^3 retirement or HSA accounts are/)
+    expect(note(0)).toBeNull()
+  })
+
+  it('is silent for one taxable account or an older backend', () => {
+    expect(taxCoverageNote({ tax_advantaged: false, excludes_tax_advantaged: false, excluded_account_count: 0 })).toBeNull()
+    expect(taxCoverageNote({})).toBeNull()
   })
 })
 

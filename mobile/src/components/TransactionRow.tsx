@@ -6,22 +6,17 @@
  *
  * Amount semantics follow Plaid: positive = money out, negative =
  * money in. Income renders green with an explicit +; transfers render
- * muted; pending rows dim and italicize the amount.
+ * muted; pending rows dim the glyph and italicize the amount.
  *
  * Read-only by design: with onPress the row opens a detail sheet; the
  * phone never edits.
  */
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { TransactionRow as Tx } from '../db/queries';
-import {
-  colors,
-  formatCurrency,
-  formatDate,
-  layout,
-  space,
-  type,
-} from '../theme';
+import { useMask } from '../privacy';
+import { formatCurrency, formatDate, layout, space, useTheme } from '../theme';
 import { categoryGlyph } from './categoryGlyph';
+import MaskedText from './MaskedText';
 
 interface Props {
   tx: Tx;
@@ -31,8 +26,10 @@ interface Props {
 }
 
 export default function TransactionRow({ tx, showAccount = true, onPress }: Props) {
+  const { colors, type } = useTheme();
+  const { say } = useMask();
   const isIncome = tx.amount < 0;
-  const glyph = categoryGlyph(tx.effective_category);
+  const glyph = categoryGlyph(tx.effective_category, colors);
 
   const meta = [
     formatDate(tx.date),
@@ -56,9 +53,9 @@ export default function TransactionRow({ tx, showAccount = true, onPress }: Prop
       disabled={!onPress}
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityHint={onPress ? 'Shows transaction details' : undefined}
-      style={({ pressed }) => [styles.row, tx.pending && styles.pendingRow, pressed && onPress ? { opacity: 0.6 } : null]}
-      accessibilityLabel={`${tx.effective_name}, ${formatCurrency(Math.abs(tx.amount))}${tx.is_refund ? ' refunded' : isIncome ? ' received' : ''}, ${meta}${tx.pending ? ', pending' : ''}`}>
-      <View style={[styles.glyph, { backgroundColor: glyph.bg }]}>
+      style={({ pressed }) => [styles.row, pressed && onPress ? { opacity: 0.6 } : null]}
+      accessibilityLabel={`${tx.effective_name}, ${say(formatCurrency(Math.abs(tx.amount)))}${tx.is_refund ? ' refunded' : isIncome ? ' received' : ''}, ${meta}${tx.pending ? ', pending' : ''}`}>
+      <View style={[styles.glyph, { backgroundColor: glyph.bg }, tx.pending && styles.pendingGlyph]}>
         {glyph.emoji ? (
           <Text style={styles.glyphEmoji}>{glyph.emoji}</Text>
         ) : (
@@ -77,7 +74,7 @@ export default function TransactionRow({ tx, showAccount = true, onPress }: Prop
           {tx.pending ? ' · pending' : ''}
         </Text>
       </View>
-      <Text
+      <MaskedText
         style={[
           styles.amount,
           { color: amountColor },
@@ -86,7 +83,7 @@ export default function TransactionRow({ tx, showAccount = true, onPress }: Prop
         numberOfLines={1}>
         {isIncome ? '+' : ''}
         {formatCurrency(-tx.amount)}
-      </Text>
+      </MaskedText>
     </Pressable>
   );
 }
@@ -98,8 +95,9 @@ const styles = StyleSheet.create({
     minHeight: layout.minTouch + 8,
     paddingVertical: space(2.5),
   },
-  pendingRow: {
-    opacity: 0.65,
+  // Only the glyph: dimmed text falls under 4.5:1 on the light theme.
+  pendingGlyph: {
+    opacity: 0.5,
   },
   glyph: {
     width: 38,

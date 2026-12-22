@@ -20,6 +20,8 @@
  * failed sync leaves the previous state intact — no half-updated rows.
  */
 import * as SQLite from 'expo-sqlite';
+import { forgetChat } from '../ask/chatStore';
+import { forgetViews } from '../state/viewStore';
 import type {
   AccountWire,
   BudgetWire,
@@ -271,6 +273,9 @@ export async function setMeta(key: string, value: string): Promise<void> {
 /** Wipe finance data. Used by /api/mobile/sync `full=true` path
  *  and the "Resync from scratch" button. */
 export async function resetMirror(): Promise<void> {
+  // First, and in memory only, so that a failing database can't keep them.
+  forgetChat();
+  forgetViews();
   const db = await getDb();
   await db.execAsync(`
     DELETE FROM accounts;
@@ -282,7 +287,11 @@ export async function resetMirror(): Promise<void> {
     DELETE FROM budgets;
     DELETE FROM budget_categories;
     DELETE FROM upcoming_bills;
+    DELETE FROM meta WHERE key LIKE 'doc%';
   `);
+  // The laptop's documents: the rows above, and their copy in memory.
+  const { forgetDocs } = await import('../docs/store');
+  forgetDocs();
   // Bump the data version so any UI subscribed to the mirror re-queries
   // and clears immediately, rather than stranding pre-wipe rows on
   // screen if the follow-up sync fails or is slow to land.

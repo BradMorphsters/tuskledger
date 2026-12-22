@@ -12,17 +12,20 @@
  *   3. tell WidgetKit to reload all timelines so the widget picks the
  *      new snapshot up immediately.
  *
- * The widget falls back to a baked-in placeholder when nothing is in
- * the container yet (fresh install, never paired) so the widget
- * gallery still has something to show.
+ * With nothing in the container (fresh install, never paired) the widget
+ * asks to open the app. Its made-up sample is for the widget gallery only.
  *
  * The shape here MUST match the `WidgetSnapshot` Codable struct on
  * the Swift side (mobile/targets/widget/Snapshot.swift). Keep them
  * in sync — adding a field on one side without the other will not
  * crash but the new field will silently fail to render.
  */
-import { AccountRow, currentMonthSummary, listAccounts } from '../db/queries';
+import { type AccountRow, currentMonthSummary, listAccounts, netWorth, upcomingBills } from '../db/queries';
+import { billIsSettled, billPayment } from '../docs/logic';
+import { hydrateDocs, useDocsStore } from '../docs/store';
+import { billIsOwed } from '../home/attention';
 import { useInsightsStore } from '../insights/store';
+import { hydratePrivacy, usePrivacyStore } from '../privacy/store';
 // Relative import: the native side of this local Expo module is autolinked
 // from modules/, but Metro can't resolve the bare 'widget-bridge' name
 // without a node_modules entry — so import the JS entry directly.
@@ -46,6 +49,13 @@ export interface SafeToSpendSnapshot {
   source: string;
 }
 
+export interface NextBillSnapshot {
+  name: string;
+  /** YYYY-MM-DD. The widget works out "tomorrow" itself, as it outlives today. */
+  dueDate: string;
+  amount: number | null;
+}
+
 export interface WidgetSnapshot {
   /** ISO timestamp of when this snapshot was generated. */
   updatedAt: string;
@@ -63,6 +73,10 @@ export interface WidgetSnapshot {
   };
   /** Depository accounts sorted by current_balance descending. */
   cashAccounts: CashAccountSnapshot[];
+  /** Assets less debts, as on Home. */
+  netWorth: number;
+  /** The next bill with something left to pay, if one is known. */
+  nextBill: NextBillSnapshot | null;
   /** Sum of cashAccounts[].balance — precomputed so the widget doesn't iterate. */
   totalCash: number;
 }
@@ -79,10 +93,15 @@ function isCashAccount(a: AccountRow): boolean {
 }
 
 export async function buildSnapshot(): Promise<WidgetSnapshot> {
-  const [allAccounts, summary] = await Promise.all([
+  const [allAccounts, summary, worth, bills] = await Promise.all([
     listAccounts(),
     currentMonthSummary(),
+    netWorth(),
+    upcomingBills(20),
+    hydrateDocs(),
   ]);
+  const paid = useDocsStore.getState().docs.bills?.data ?? null;
+  const next = bills.find((b) => b.days_until >= 0 && billIsOwed(b) && !billIsSettled(billPayment(paid, b)));
 
   const cashAccounts: CashAccountSnapshot[] = allAccounts
     .filter(isCashAccount)
@@ -112,8 +131,24 @@ export async function buildSnapshot(): Promise<WidgetSnapshot> {
     safeToSpend,
     netCashMtd: summary,
     cashAccounts,
+    netWorth: worth.net,
+    nextBill: next ? { name: next.account_name, dueDate: next.due_date, amount: next.amount } : null,
     totalCash,
   };
+}
+
+/**
+ * Written instead while "Hide amounts" is on: no figures and no accounts.
+ * Zeros would read as real balances, so the fields are left out, and the
+ * widget says "Amounts hidden" (WidgetContent.read in Snapshot.swift).
+ */
+export interface HiddenWidgetSnapshot {
+  updatedAt: string;
+  amountsHidden: true;
+}
+
+export function hiddenSnapshot(): HiddenWidgetSnapshot {
+  return { updatedAt: new Date().toISOString(), amountsHidden: true };
 }
 
 /**
@@ -129,7 +164,11 @@ export async function buildSnapshot(): Promise<WidgetSnapshot> {
  */
 export async function publishSnapshot(): Promise<void> {
   try {
-    const snapshot = await buildSnapshot();
+    await hydratePrivacy();
+    const hidden = () => usePrivacyStore.getState().hideAmounts;
+    const full = hidden() ? null : await buildSnapshot();
+    // Asked again: the setting can change while the figures are being read.
+    const snapshot = full && !hidden() ? full : hiddenSnapshot();
     await WidgetBridge.writeSnapshot(JSON.stringify(snapshot));
     await WidgetBridge.reloadAll();
   } catch (e) {
@@ -146,8 +185,8 @@ export async function publishSnapshot(): Promise<void> {
  * overwritten on a *successful* sync (which no longer happens once
  * we're unpaired).
  *
- * Writing an empty string makes the Swift side fall back to its baked-in
- * placeholder (same path as a fresh, never-paired install). Best-effort:
+ * Writing an empty string makes the widget ask to open the app (same path
+ * as a fresh, never-paired install). Best-effort:
  * any failure is swallowed for the same reasons publishSnapshot swallows.
  */
 export async function clearSnapshot(): Promise<void> {

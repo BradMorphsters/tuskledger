@@ -21,6 +21,7 @@ import { SafeToSpend, FinancialPulse, CashFlowForecast, DailySnapshot, HsaTracke
 import { Wallet, ChevronDown, ChevronUp, ChevronRight, CalendarClock } from 'lucide-react'
 import { formatCurrencyZero, cleanMerchantName } from '../lib/format'
 import { openAccounts } from '../lib/accountStatus'
+import { isLiabilityAccount, sumOwed } from '../lib/netWorthMath'
 
 /** First/last day of a month as ISO yyyy-mm-dd. `month` is 1-12. */
 function monthRange(year, month) {
@@ -300,9 +301,7 @@ export default function Dashboard() {
   const accountAssets = accounts
     .filter(a => a.type !== 'credit' && a.type !== 'loan')
     .reduce((s, a) => s + a.current_balance, 0)
-  const accountDebt = accounts
-    .filter(a => a.type === 'credit' || a.type === 'loan')
-    .reduce((s, a) => s + Math.abs(a.current_balance), 0)
+  const accountDebt = sumOwed(accounts.filter(isLiabilityAccount))
 
   const totalAssets = (netWorth && netWorth.total_assets !== undefined)
     ? netWorth.total_assets

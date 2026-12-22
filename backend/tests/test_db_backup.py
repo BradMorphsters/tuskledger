@@ -144,3 +144,26 @@ def test_prune_never_deletes_todays_backup_because_of_hand_made_copies(tmp_path)
     assert db_backup._prune_old_backups(db_path, keep=14) == 0
     assert today.exists()
     assert len(list(backups.iterdir())) == 21
+
+
+def test_startup_backup_includes_plan_inputs(tmp_path, monkeypatch):
+    """The planning answers live outside the DB, so they need their own copy,
+    with the same date and retention as the database's."""
+    db_path = tmp_path / "tuskledger.db"
+    _make_tiny_db(db_path)
+    answers = tmp_path / "answers" / "tuskledger.json"
+    answers.parent.mkdir()
+    answers.write_text('{"version": 1}')
+    monkeypatch.setattr(db_backup.settings, "PLAN_INPUTS_DIR", str(answers.parent))
+    monkeypatch.setattr(db_backup, "_resolve_db_path", lambda: db_path)
+    backups = db_backup._backup_dir(db_path)
+    for day in range(1, 20):
+        (backups / f"tuskledger-2026-01-{day:02d}.plan-inputs.json").touch()
+
+    db_backup.run_startup_backup()
+
+    today = datetime.date.today().isoformat()
+    copy = backups / f"tuskledger-{today}.plan-inputs.json"
+    assert copy.read_text() == '{"version": 1}'
+    assert (backups / f"tuskledger-{today}.db").exists()
+    assert len(list(backups.glob("*.plan-inputs.json"))) == db_backup.RETENTION_COUNT

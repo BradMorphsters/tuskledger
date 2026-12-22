@@ -2,8 +2,8 @@ import SwiftUI
 import WidgetKit
 
 /// Widget bundle entry point. Hosts a single widget for now
-/// (`TuskLedgerWidget`). Future ambient surfaces — Lock Screen
-/// accessory, Live Activity — would slot in alongside it here.
+/// (`TuskLedgerWidget`). Future ambient surfaces, such as a
+/// Live Activity, would slot in alongside it here.
 @main
 struct TuskLedgerWidgets: WidgetBundle {
   var body: some Widget {
@@ -12,7 +12,7 @@ struct TuskLedgerWidgets: WidgetBundle {
 }
 
 /// Home-screen widget: cash account balances + month-to-date net cash.
-/// All three home-screen sizes are supported. Data comes from the
+/// All three home-screen sizes and two Lock Screen ones are supported. Data comes from the
 /// shared App Group container; see Snapshot.swift for the read path
 /// and Provider.swift for the timeline policy.
 struct TuskLedgerWidget: Widget {
@@ -27,6 +27,9 @@ struct TuskLedgerWidget: Widget {
     }
     .configurationDisplayName("Tusk Ledger")
     .description("Cash balances and this month's net cash, synced from your laptop.")
-    .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    .supportedFamilies([
+      .systemSmall, .systemMedium, .systemLarge,
+      .accessoryRectangular, .accessoryInline,
+    ])
   }
 }

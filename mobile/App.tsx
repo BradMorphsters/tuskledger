@@ -1,5 +1,5 @@
 /**
- * Root component: decides PairingScreen vs. tab navigator based on
+ * Root component: decides PairingScreen vs. RootNavigator based on
  * whether a device token is present, kicks off the sync engine, and
  * handles re-pair when the laptop revokes the token (status =
  * 'unauthed' triggers a return to the pairing flow).
@@ -14,23 +14,26 @@
 import { enableScreens } from 'react-native-screens';
 enableScreens(false);
 
-import { NavigationContainer, DarkTheme } from '@react-navigation/native';
-import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import {
+  DarkTheme,
+  DefaultTheme,
+  NavigationContainer,
+  type NavigationState,
+} from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ActivityIndicator, AppState, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import TabIcon, { TabIconName } from './src/components/TabIcon';
-import AskScreen from './src/screens/AskScreen';
-import DashboardScreen from './src/screens/DashboardScreen';
-import InvestmentsScreen from './src/screens/InvestmentsScreen';
+import RootNavigator from './src/navigation/RootNavigator';
 import PairingScreen from './src/screens/PairingScreen';
-import SettingsScreen from './src/screens/SettingsScreen';
-import TransactionsScreen from './src/screens/TransactionsScreen';
 import { hydrateFlags } from './src/ask/flags';
+import { hydrateDocs } from './src/docs/store';
 import { hydrateInsights } from './src/insights/store';
+import { hydratePrivacy, LockGate, PrivacyShield, usePrivacyStore } from './src/privacy';
 import { hydrateDemoMode } from './src/state/appStore';
+import { hydrateThemePreference } from './src/state/themeStore';
+import { forgetClosedRoutes } from './src/state/viewStore';
 import {
   hydrateLastSyncedAt,
   startPeriodicSync,
@@ -38,33 +41,65 @@ import {
   syncNow,
   useSyncStore,
 } from './src/sync/manager';
+import { setBackgroundRefresh } from './src/sync/background';
 import { rediscoverIfNeeded } from './src/sync/discover';
 import { loadPairedHost, loadToken } from './src/sync/storage';
-import { colors } from './src/theme';
-
-const Tab = createBottomTabNavigator();
+import { useTheme, type Theme } from './src/theme';
 
 // React Navigation v7 themes require a `fonts` object in addition to
-// `dark` + `colors`. Spreading from DarkTheme (rather than DefaultTheme +
-// `dark: true`) inherits the fonts shape — passing a v6-shaped theme to
+// `dark` + `colors`. Spreading from the library's own DarkTheme /
+// DefaultTheme inherits the fonts shape — passing a v6-shaped theme to
 // v7 crashes deep inside the Animated screen wrapper with a confusing
 // "expected boolean got string" error from Fabric.
-const navTheme = {
-  ...DarkTheme,
-  colors: {
-    ...DarkTheme.colors,
-    background: colors.bg,
-    card: colors.surface,
-    border: colors.border,
-    text: colors.text,
-    primary: colors.accent,
-    notification: colors.expense,
-  },
-};
+function navThemeFor({ scheme, colors }: Theme) {
+  const base = scheme === 'dark' ? DarkTheme : DefaultTheme;
+  return {
+    ...base,
+    colors: {
+      ...base.colors,
+      background: colors.bg,
+      card: colors.surface,
+      border: colors.border,
+      text: colors.text,
+      primary: colors.accent,
+      notification: colors.expense,
+    },
+  };
+}
+
+/**
+ * Reads the saved state when it mounts, not when App last rendered: an
+ * unlock re-renders LockGate alone, with whatever element App made before.
+ */
+function PairedApp({ navState, theme, onUnpaired }: {
+  navState: RefObject<NavigationState | undefined>;
+  theme: ReturnType<typeof navThemeFor>;
+  onUnpaired: () => void;
+}) {
+  const [initial] = useState(() => navState.current);
+  return (
+    <NavigationContainer
+      theme={theme}
+      initialState={initial}
+      onStateChange={(s) => {
+        navState.current = s;
+        forgetClosedRoutes(s);
+      }}>
+      <RootNavigator onUnpaired={onUnpaired} />
+    </NavigationContainer>
+  );
+}
 
 export default function App() {
   const [paired, setPaired] = useState<boolean | null>(null);
   const status = useSyncStore((s) => s.status);
+  const privacyReady = usePrivacyStore((s) => s.hydrated);
+  // Locking unmounts the navigator. Its state, including every tab's
+  // stack, lives up here so that an unlock returns to the same screen.
+  const navState = useRef<NavigationState | undefined>(undefined);
+  const theme = useTheme();
+  const { colors, scheme } = theme;
+  const navTheme = useMemo(() => navThemeFor(theme), [theme]);
 
   // 'unauthed' means the laptop revoked the token mid-session — bounce
   // back to pairing so the user can sort it out without restarting.
@@ -72,21 +107,32 @@ export default function App() {
     if (status === 'unauthed') setPaired(false);
   }, [status]);
 
+  // A new pairing starts on the first tab.
+  useEffect(() => {
+    if (paired !== null) setBackgroundRefresh(paired);
+    if (!paired) navState.current = undefined;
+  }, [paired]);
+
   // Initial pairing check + first sync. Also hydrates the demo-mode
   // flag into the app store once, so SyncBadge & co. never have to
   // poll SecureStore.
   useEffect(() => {
     (async () => {
+      // Decides whether to lock; the spinner below stays up until it has.
+      hydratePrivacy();
       hydrateDemoMode();
+      // Joined below so the first real screen paints in the chosen theme.
+      const themeReady = hydrateThemePreference();
       // Restore the last-synced timestamp from SQLite so the staleness
       // banner works across cold launches instead of always showing
       // "Not synced yet" until the first sync of the session lands.
       hydrateLastSyncedAt();
       // Cached safe-to-spend + weekly digest from the last sync, so the
-      // Dashboard cards render immediately (and offline).
+      // Home cards render immediately (and offline).
       hydrateInsights();
+      hydrateDocs();
       hydrateFlags();
-      const [host, token] = await Promise.all([loadPairedHost(), loadToken()]);
+      const [host, token] = await Promise.all([loadPairedHost(), loadToken(), themeReady]);
       const isPaired = !!(host && token);
       setPaired(isPaired);
       if (isPaired) {
@@ -127,7 +173,8 @@ export default function App() {
     setPaired(false);
   }, []);
 
-  if (paired === null) {
+  // No figure may show before we know whether the app is locked.
+  if (paired === null || !privacyReady) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' }}>
         <ActivityIndicator color={colors.textMuted} />
@@ -138,39 +185,16 @@ export default function App() {
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.bg }}>
       <SafeAreaProvider>
-        <StatusBar style="light" />
-        {!paired ? (
-          <PairingScreen onPaired={onPaired} />
-        ) : (
-          <NavigationContainer theme={navTheme}>
-            <Tab.Navigator
-              screenOptions={({ route }) => ({
-                headerShown: false,
-                tabBarStyle: {
-                  backgroundColor: colors.surface,
-                  borderTopColor: colors.borderSubtle,
-                },
-                tabBarActiveTintColor: colors.accent,
-                tabBarInactiveTintColor: colors.textFaint,
-                tabBarLabelStyle: { fontSize: 11, fontWeight: '600' },
-                tabBarIcon: ({ color }) => (
-                  <TabIcon
-                    name={route.name.toLowerCase() as TabIconName}
-                    color={color}
-                    size={22}
-                  />
-                ),
-              })}>
-              <Tab.Screen name="Dashboard" component={DashboardScreen} />
-              <Tab.Screen name="Transactions" component={TransactionsScreen} />
-              <Tab.Screen name="Investments" component={InvestmentsScreen} />
-              <Tab.Screen name="Ask" component={AskScreen} />
-              <Tab.Screen name="Settings">
-                {() => <SettingsScreen onUnpaired={onUnpaired} />}
-              </Tab.Screen>
-            </Tab.Navigator>
-          </NavigationContainer>
-        )}
+        <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+        <LockGate>
+          {!paired ? (
+            <PairingScreen onPaired={onPaired} />
+          ) : (
+            <PairedApp navState={navState} theme={navTheme} onUnpaired={onUnpaired} />
+          )}
+        </LockGate>
+        {/* After the gate, never inside it: it has to cover the lock too. */}
+        <PrivacyShield />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

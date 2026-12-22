@@ -1,0 +1,10 @@
+export { default as LockGate } from './LockGate';
+export { default as PrivacyShield } from './PrivacyShield';
+export { authenticate, getBiometricSupport } from './auth';
+export type { AuthResult, BiometricKind, BiometricSupport } from './auth';
+export { GRACE_OPTIONS, HIDDEN_LABEL, maskIfHidden, maskMoney, speakMasked } from './policy';
+export type { GraceOption } from './policy';
+export { changeLock, hydratePrivacy, lockUnavailableReason, useHideAmounts, usePrivacyStore } from './store';
+export type { ChangeLockResult } from './store';
+export { useMask } from './useMask';
+export type { Mask } from './useMask';

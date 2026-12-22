@@ -14,7 +14,7 @@
  */
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { syncNow, useSyncStore } from '../sync/manager';
-import { colors, formatRelative, layout, radius, space, type } from '../theme';
+import { formatRelative, layout, radius, space, useTheme } from '../theme';
 
 // 4 hours rather than 1: overnight background sync can lapse by ~8 h, and
 // foreground rediscovery + resync takes up to ~8 s after the app opens.
@@ -23,6 +23,7 @@ import { colors, formatRelative, layout, radius, space, type } from '../theme';
 const STALE_THRESHOLD_MS = 4 * 60 * 60 * 1000; // 4 hours
 
 export default function StaleBanner() {
+  const { colors, type } = useTheme();
   const status = useSyncStore((s) => s.status);
   const lastSyncedAt = useSyncStore((s) => s.lastSyncedAt);
   const lastError = useSyncStore((s) => s.lastError);

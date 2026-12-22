@@ -19,10 +19,13 @@ import { Loader2, AlertTriangle, Clock, TrendingUp, FileText, Calendar, DollarSi
 import { getTradingTax, getHoldings, tradingTaxForm8949Url } from '../api/client'
 import { formatCurrency, formatCurrencyZero, formatDate } from '../lib/format'
 import { useLatestRequest } from '../hooks/useLatestRequest'
+import { usePlanInputs } from '../hooks/usePlanInputs'
+import { loadJSON, saveJSON } from '../lib/storage'
 import PreflightSellModal from './PreflightSellModal'
 import WashSaleWatch from './WashSaleWatch'
 
 const STORAGE_KEY = 'tuskledger.tradingTaxRates.v1'
+const DEFAULT_RATES = { ordinary: 22, ltcg: 15, state: 4.25 }
 const SCOPE_STORAGE_KEY = 'tuskledger.tradingTaxWashScope.v1'
 
 // Pure helpers — exported for unit tests.
@@ -49,6 +52,25 @@ export function formatHoldingPeriod(days) {
   }
   if (days >= 30) return `${Math.floor(days / 30)}mo`
   return `${days}d`
+}
+
+/**
+ * Which accounts the tax figures cover, in words; null when there is nothing
+ * to explain. Exported for tests.
+ */
+export function taxCoverageNote(data) {
+  if (data?.tax_advantaged) {
+    return {
+      title: 'Not taxed: ',
+      body: 'Sales inside this account (a 401(k), IRA or HSA) aren’t taxed and don’t go on Form 8949, so there is no tax estimate. The figures below are for reference.',
+    }
+  }
+  const n = data?.excluded_account_count || 0
+  if (!data?.excludes_tax_advantaged || n === 0) return null
+  return {
+    title: 'Taxable accounts only: ',
+    body: `${n} retirement or HSA account${n === 1 ? ' is' : 's are'} left out because sales inside ${n === 1 ? 'it' : 'them'} aren’t taxed. Purchases there still count toward wash sales.`,
+  }
 }
 
 export default function TradingTax({ accountFilter }) {
@@ -79,16 +101,14 @@ export default function TradingTax({ accountFilter }) {
       })
       .catch(() => {})
   }, [])
-  // Tax-rate inputs persist across page loads — most users have a
-  // stable bracket year-to-year and don't want to re-enter every visit.
-  const [rates, setRates] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null') || {
-        ordinary: 22, ltcg: 15, state: 4.25,
-      }
-    } catch {
-      return { ordinary: 22, ltcg: 15, state: 4.25 }
-    }
+  // Tax-rate inputs are kept on the server (and in this browser) — most
+  // users have a stable bracket and don't want to re-enter it every visit,
+  // and the phone app estimates with the same rates.
+  const [rates, setRates] = usePlanInputs('tax_rates', {
+    initial: () => ({ ...DEFAULT_RATES, ...loadJSON(STORAGE_KEY) }),
+    persist: v => saveJSON(STORAGE_KEY, v),
+    toServer: ({ ordinary, ltcg, state }) => ({ ordinary, ltcg, state }),
+    isDefault: v => Object.keys(DEFAULT_RATES).every(k => v[k] === DEFAULT_RATES[k]),
   })
   // Wash-sale scope. 'all_accounts' = IRS-correct default (taxpayer-wide).
   // 'per_account' = informational, broker-style — only flags washes
@@ -101,9 +121,6 @@ export default function TradingTax({ accountFilter }) {
     }
   })
 
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(rates))
-  }, [rates])
   useEffect(() => {
     localStorage.setItem(SCOPE_STORAGE_KEY, washScope)
   }, [washScope])
@@ -159,6 +176,7 @@ export default function TradingTax({ accountFilter }) {
   if (!data) return null
 
   const { summary, tax, matches, open_positions, lt_savings } = data
+  const coverage = taxCoverageNote(data)
   const hasActivity = summary.match_count > 0
   const hasOpenPositions = (open_positions || []).length > 0
 
@@ -273,6 +291,20 @@ export default function TradingTax({ accountFilter }) {
         </div>
       )}
 
+      {coverage && (
+        <div style={{
+          padding: '10px 14px',
+          background: 'var(--accent-blue-bg)',
+          border: '1px solid var(--accent-blue-border)',
+          borderLeft: '3px solid var(--accent-blue)',
+          borderRadius: 6, fontSize: 12, color: 'var(--text-primary)',
+          lineHeight: 1.5,
+        }}>
+          <strong style={{ color: 'var(--accent-blue)' }}>{coverage.title}</strong>
+          {coverage.body}
+        </div>
+      )}
+
       {/* Headline tiles */}
       <div style={{
         display: 'grid',
@@ -313,7 +345,9 @@ export default function TradingTax({ accountFilter }) {
         <HeadlineTile
           label="Estimated tax owed"
           value={tax.estimated_tax_total}
-          sub={tax.carryover_to_next_year < 0
+          sub={data.tax_advantaged
+            ? 'sales in this account are not taxed'
+            : tax.carryover_to_next_year < 0
             ? `${formatCurrencyZero(tax.carryover_to_next_year)} carryover`
             : `at ${rates.ordinary}% ST / ${rates.ltcg}% LT`}
           accent="blue"
@@ -654,7 +688,7 @@ export default function TradingTax({ accountFilter }) {
                         {p.is_long_term ? 'LT' : p.days_until_lt}
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        <button
+                        {!data.tax_advantaged && <button
                           onClick={() => setPreflightTarget(p)}
                           title="Run a pre-flight check on a hypothetical sell of this position"
                           style={{
@@ -667,7 +701,7 @@ export default function TradingTax({ accountFilter }) {
                           }}
                         >
                           <Zap size={11} /> Pre-flight
-                        </button>
+                        </button>}
                       </td>
                     </tr>
                   ))}
@@ -688,9 +722,11 @@ export default function TradingTax({ accountFilter }) {
             <SectionHeader
               icon={FileText}
               title={`Realized matches (${matches.length})`}
-              subtitle="Per buy-lot match. Each row maps to one Form 8949 line at tax time. Wash-sale rows show the disallowed loss."
+              subtitle={data.tax_advantaged
+                ? 'Per buy-lot match. Sales in this account are not reported on Form 8949.'
+                : 'Per buy-lot match. Each row maps to one Form 8949 line at tax time. Wash-sale rows show the disallowed loss.'}
             />
-            <a
+            {!data.tax_advantaged && <a
               href={tradingTaxForm8949Url({
                 year,
                 account_id: accountFilter || undefined,
@@ -708,7 +744,7 @@ export default function TradingTax({ accountFilter }) {
               title="Download these matches as a Form 8949-ready CSV. Open in Excel or hand to your accountant for tax filing."
             >
               <Download size={12} /> Export Form 8949 CSV
-            </a>
+            </a>}
           </div>
           <div className="card" style={{ padding: 0 }}>
             <div className="table-wrapper">

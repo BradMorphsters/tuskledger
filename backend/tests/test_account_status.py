@@ -316,3 +316,37 @@ def test_ask_names_a_closed_account_as_closed(db, factory):
     over = ar.accounts_overview(db, None, None, "now", question="what accounts do I have")
     assert "You have 1 accounts" in over["answer"] or "You have 1 account" in over["answer"]
     assert "Credit Union" not in over["answer"]
+
+
+@pytest.fixture
+def closed_with_leftovers(db, factory):
+    """Closed accounts that still carry a balance or holdings (closed before
+    closing cleared them, or restored from a backup), next to open ones."""
+    from app.models import Holding, Security
+    db.add(Security(plaid_security_id="sec-1", ticker_symbol="FND", name="Fund", type="etf"))
+    for name, value, status in (("Open", 100.0, "active"), ("Shut", 900.0, "closed")):
+        inv = factory.account(name=f"{name} brokerage", type="investment", subtype="brokerage", current_balance=value)
+        manual = factory.account(name=f"{name} manual", type="investment", subtype="other", current_balance=value)
+        cash = factory.account(name=f"{name} checking", current_balance=value)
+        for a in (inv, manual, cash):
+            a.status = status
+        db.add(Holding(account_id=inv.id, plaid_security_id="sec-1", quantity=1, institution_value=value,
+                       institution_price=value, cost_basis=50.0))
+    db.commit()
+
+
+def test_investments_skip_closed_accounts(client, closed_with_leftovers):
+    s = client.get("/api/investments/summary").json()
+    assert s["total_value"] == 200.0 and s["total_cost_basis"] == 50.0
+    assert {a["name"] for a in s["accounts"]} == {"Open brokerage", "Open manual"}
+    assert [h["account_name"] for h in client.get("/api/investments/holdings").json()] == ["Open brokerage"]
+
+
+def test_forecast_and_calendar_start_from_open_accounts(client, closed_with_leftovers):
+    assert client.get("/api/analytics/cash-flow-forecast").json()["starting_cash"] == 100.0
+    assert client.get("/api/analytics/cashflow-calendar").json()["starting_cash"] == 100.0
+
+
+def test_ask_portfolio_total_matches_the_investments_page(db, closed_with_leftovers):
+    from app.services.chat_prompts import _build_portfolio_status_bundle
+    assert "200.0" in str(_build_portfolio_status_bundle(db, "today"))

@@ -26,7 +26,10 @@ import Card from '../components/Card';
 import Screen from '../components/Screen';
 import SectionHeader from '../components/SectionHeader';
 import { resetMirror } from '../db/sqlite';
+import { haptic } from '../haptics';
+import { changeLock, GRACE_OPTIONS, lockUnavailableReason, usePrivacyStore } from '../privacy';
 import { useAppStore } from '../state/appStore';
+import { useThemeStore } from '../state/themeStore';
 import { fetchManifest } from '../sync/api';
 import { syncNow, useSyncStore } from '../sync/manager';
 import {
@@ -38,22 +41,41 @@ import {
   setDemoMode,
 } from '../sync/storage';
 import type { PairedHost } from '../sync/types';
-import { clearSnapshot } from '../widget/snapshot';
+import { clearSnapshot, publishSnapshot } from '../widget/snapshot';
 import { clearInsights } from '../insights/store';
 import { clearFlags, flushFlags, useFlagsStore } from '../ask/flags';
 import { alertsEnabled, clearAlertLedger, setAlertsEnabled } from '../alerts/scheduler';
 import { notificationsAvailable, permissionStatus, requestPermission } from '../alerts/notify';
-import { colors, formatRelative, layout, space, type } from '../theme';
+import {
+  formatRelative,
+  layout,
+  makeStyles,
+  type Palette,
+  radius,
+  space,
+  type ThemePreference,
+  useTheme,
+} from '../theme';
+
+const APPEARANCE: { key: ThemePreference; label: string }[] = [
+  { key: 'system', label: 'System' },
+  { key: 'light', label: 'Light' },
+  { key: 'dark', label: 'Dark' },
+];
 
 interface Props {
   onUnpaired: () => void;
 }
 
 export default function SettingsScreen({ onUnpaired }: Props) {
+  const { colors, type } = useTheme();
+  const styles = useStyles();
   const status = useSyncStore((s) => s.status);
   const lastSyncedAt = useSyncStore((s) => s.lastSyncedAt);
   const lastError = useSyncStore((s) => s.lastError);
   const setDemoModeGlobal = useAppStore((s) => s.setDemoMode);
+  const themePreference = useThemeStore((s) => s.preference);
+  const setThemePreference = useThemeStore((s) => s.setPreference);
   const [host, setHost] = useState<PairedHost | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [hostnameLive, setHostnameLive] = useState<string | null>(null);
@@ -226,7 +248,7 @@ export default function SettingsScreen({ onUnpaired }: Props) {
         <Row
           label="Status"
           value={prettyStatus(status)}
-          dot={statusColor(status)}
+          dot={statusColor(status, colors)}
         />
         {lastError ? (
           <Text style={styles.errorText}>{lastError}</Text>
@@ -245,6 +267,45 @@ export default function SettingsScreen({ onUnpaired }: Props) {
         <Row label="Sync now" onPress={() => syncNow()} link />
         <Row label="Resync from scratch" onPress={handleResync} danger />
       </Card>
+
+      {/* ── Appearance ──────────────────────────────────────────── */}
+      <SectionHeader label="Appearance" />
+      <Card padded={false}>
+        <Row
+          label="Theme"
+          first
+          control={
+            <View style={styles.segments} accessibilityRole="radiogroup">
+              {APPEARANCE.map((o) => {
+                const selected = themePreference === o.key;
+                return (
+                  <Pressable
+                    key={o.key}
+                    onPress={() => {
+                      haptic.selection();
+                      setThemePreference(o.key);
+                    }}
+                    hitSlop={{ top: 8, bottom: 8 }}
+                    accessibilityRole="radio"
+                    accessibilityLabel={`${o.label} theme`}
+                    accessibilityState={{ checked: selected }}
+                    style={({ pressed }) => [
+                      styles.segment,
+                      selected && styles.segmentSelected,
+                      pressed && { opacity: 0.7 },
+                    ]}>
+                    <Text style={[styles.segmentText, selected && styles.segmentTextSelected]}>
+                      {o.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          }
+        />
+      </Card>
+
+      <PrivacySection />
 
       {/* ── Display ─────────────────────────────────────────────── */}
       <SectionHeader label="Display" />
@@ -300,7 +361,7 @@ export default function SettingsScreen({ onUnpaired }: Props) {
           ? 'Not available in this build.'
           : alertsDenied
             ? 'Notifications are blocked in iOS Settings for Tusk Ledger.'
-            : 'Bills due tomorrow, budgets past 80% or 100%, unusually large charges, possible price hikes, and the Sunday week-in-review. Decided on this phone after each sync — nothing is sent to a server.'}
+            : 'Bills due tomorrow, budgets past 80% or 100%, spending above your usual pace, unusually large charges, possible price hikes, and the Sunday week-in-review. Decided on this phone after each sync, including the ones iOS allows in the background on your home Wi-Fi. Nothing is sent to a server.'}
       </Text>
 
       {/* ── Ask Tusk review log ─────────────────────────────────── */}
@@ -343,6 +404,151 @@ export default function SettingsScreen({ onUnpaired }: Props) {
   );
 }
 
+/**
+ * App lock, hidden amounts and haptics. All three are settings of this
+ * phone only. The lock switch goes through changeLock(), which asks for
+ * Face ID / passcode first and refuses when the phone couldn't unlock again.
+ */
+function PrivacySection() {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const lockEnabled = usePrivacyStore((s) => s.lockEnabled);
+  const graceMs = usePrivacyStore((s) => s.graceMs);
+  const hideAmounts = usePrivacyStore((s) => s.hideAmounts);
+  const hapticsEnabled = usePrivacyStore((s) => s.hapticsEnabled);
+  const setGraceMs = usePrivacyStore((s) => s.setGraceMs);
+  const setHideAmounts = usePrivacyStore((s) => s.setHideAmounts);
+  const setHapticsEnabled = usePrivacyStore((s) => s.setHapticsEnabled);
+  const [lockPending, setLockPending] = useState(false);
+  const [lockMessage, setLockMessage] = useState<string | null>(null);
+
+  // Say up front why the lock can't be turned on. The switch stays live, so
+  // it works as soon as Face ID has been set up in iPhone Settings.
+  useEffect(() => {
+    let cancelled = false;
+    if (!usePrivacyStore.getState().lockEnabled) {
+      lockUnavailableReason().then((reason) => {
+        if (!cancelled && reason) setLockMessage(reason);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function handleToggleLock(next: boolean) {
+    setLockPending(true);
+    const r = await changeLock(next);
+    setLockPending(false);
+    setLockMessage(r.message ?? null);
+  }
+
+  async function reportUnsaved(saved: Promise<boolean>) {
+    if (!(await saved)) {
+      Alert.alert('Setting not saved', 'It applies until you close Tusk Ledger. Try again to keep it.');
+    }
+  }
+
+  return (
+    <>
+      {/* ── Privacy ─────────────────────────────────────────────── */}
+      <SectionHeader label="Privacy" />
+      <Card padded={false}>
+        <Row
+          label="App lock"
+          first
+          control={
+            <Switch
+              value={lockEnabled}
+              onValueChange={handleToggleLock}
+              disabled={lockPending}
+              trackColor={{ true: colors.accent }}
+              accessibilityLabel="App lock"
+            />
+          }
+        />
+      </Card>
+      <Text style={styles.helpNote}>
+        Require Face ID or your passcode to open Tusk Ledger.
+      </Text>
+      {lockMessage ? (
+        <Text style={styles.warnNote} accessibilityLiveRegion="polite">{lockMessage}</Text>
+      ) : null}
+
+      {lockEnabled ? (
+        <>
+          <Card padded={false} style={styles.nextCard}>
+            <Row label="Require unlock" first />
+            <View accessibilityRole="radiogroup" accessibilityLabel="Require unlock">
+              {GRACE_OPTIONS.map((o) => {
+                const selected = graceMs === o.ms;
+                return (
+                  <Pressable
+                    key={o.ms}
+                    onPress={() => {
+                      haptic.selection();
+                      reportUnsaved(setGraceMs(o.ms));
+                    }}
+                    accessibilityRole="radio"
+                    accessibilityLabel={o.label}
+                    accessibilityState={{ checked: selected }}
+                    style={({ pressed }) => [styles.row, styles.rowDivider, pressed && { opacity: 0.6 }]}>
+                    <Text style={[styles.optionText, selected && styles.optionTextSelected]}>
+                      {o.label}
+                    </Text>
+                    {selected ? <Text style={styles.check}>✓</Text> : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          </Card>
+          <Text style={styles.helpNote}>
+            How long you can be away before it locks. Closing the app always locks it.
+          </Text>
+        </>
+      ) : null}
+
+      <Card padded={false} style={styles.nextCard}>
+        <Row
+          label="Hide amounts"
+          first
+          control={
+            <Switch
+              value={hideAmounts}
+              onValueChange={(on) => {
+                reportUnsaved(setHideAmounts(on));
+                // The widget keeps the last snapshot until it gets another.
+                publishSnapshot();
+              }}
+              trackColor={{ true: colors.accent }}
+              accessibilityLabel="Hide amounts"
+            />
+          }
+        />
+      </Card>
+      <Text style={styles.helpNote}>
+        Show •••• instead of dollar figures and percentages. New alerts leave them out too.
+      </Text>
+
+      <Card padded={false} style={styles.nextCard}>
+        <Row
+          label="Haptics"
+          first
+          control={
+            <Switch
+              value={hapticsEnabled}
+              onValueChange={(on) => reportUnsaved(setHapticsEnabled(on))}
+              trackColor={{ true: colors.accent }}
+              accessibilityLabel="Haptics"
+            />
+          }
+        />
+      </Card>
+      <Text style={styles.helpNote}>Subtle taps as you use the app.</Text>
+    </>
+  );
+}
+
 function prettyStatus(s: string): string {
   switch (s) {
     case 'idle': return 'Up to date';
@@ -355,7 +561,7 @@ function prettyStatus(s: string): string {
   }
 }
 
-function statusColor(s: string): string {
+function statusColor(s: string, colors: Palette): string {
   switch (s) {
     case 'idle': return colors.income;
     case 'syncing': return colors.accent;
@@ -390,6 +596,8 @@ function Row({
   link?: boolean;
   first?: boolean;
 }) {
+  const { colors, type } = useTheme();
+  const styles = useStyles();
   const isAction = !!onPress;
   const labelColor = danger ? colors.expense : link ? colors.link : colors.text;
   const inner = (
@@ -434,7 +642,7 @@ function Row({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors, type }) => ({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -462,6 +670,32 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     flexShrink: 1,
   },
+  segments: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    flexShrink: 1,
+    borderRadius: radius.sm,
+    padding: 2,
+    backgroundColor: colors.surfaceElevated,
+  },
+  segment: {
+    minHeight: 30,
+    justifyContent: 'center',
+    paddingHorizontal: space(3),
+    borderRadius: radius.sm - 2,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  segmentSelected: {
+    backgroundColor: colors.surface,
+    borderColor: colors.accent,
+  },
+  segmentText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  segmentTextSelected: { color: colors.accent },
   statusDot: {
     width: 8,
     height: 8,
@@ -484,6 +718,16 @@ const styles = StyleSheet.create({
     marginTop: space(2),
     paddingHorizontal: space(1),
   },
+  warnNote: {
+    ...type.small,
+    color: colors.warning,
+    marginTop: space(1),
+    paddingHorizontal: space(1),
+  },
+  nextCard: { marginTop: space(4) },
+  optionText: { ...type.body, color: colors.textMuted, flexShrink: 1 },
+  optionTextSelected: { color: colors.text, fontWeight: '600' },
+  check: { fontSize: 16, fontWeight: '700', color: colors.accent },
   helpNote: {
     ...type.small,
     color: colors.textFaint,
@@ -502,4 +746,4 @@ const styles = StyleSheet.create({
   readonlyIcon: {
     fontSize: 22,
   },
-});
+}));

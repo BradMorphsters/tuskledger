@@ -55,6 +55,7 @@ from app.models import (
     NetWorthSnapshot,
     Transaction,
 )
+from app.services.snapshot_balances import balance_signs, net_contributions
 
 
 # ─── Shared system prompt ──────────────────────────────────────────────
@@ -387,8 +388,11 @@ def _build_net_worth_change_bundle(db: Session, horizon: str, *, today: Optional
     # is exactly when this happens, so the bug surfaces immediately.
     # Compute the delta on the intersection of account ids present in
     # BOTH snapshots; surface accounts_added so the LLM can mention it.
-    lb = latest.account_balances or {}
-    bb = baseline.account_balances or {}
+    # Balances are stored as recorded (money owed is positive), so debts
+    # are turned negative before summing.
+    signs = balance_signs(db)
+    lb = net_contributions(latest.account_balances, signs)
+    bb = net_contributions(baseline.account_balances, signs)
     accounts_added = 0
     common_baseline_total = baseline_total_raw
     common_latest_total = latest_total
@@ -549,6 +553,7 @@ def _build_portfolio_status_bundle(db: Session, horizon: str, *, today: Optional
         .options(joinedload(Holding.security), joinedload(Holding.account))
         .all()
     )
+    holdings = [h for h in holdings if not (h.account and h.account.status == "closed")]
 
     # Track three things separately, mirroring /api/investments/summary
     # so the numbers in the Ask answer match the Investments page:
@@ -591,7 +596,7 @@ def _build_portfolio_status_bundle(db: Session, horizon: str, *, today: Optional
     plaid_holding_account_ids = {h.account_id for h in holdings if h.account_id}
     manual_invest = (
         db.query(Account)
-        .filter(Account.type == "investment")
+        .filter(Account.type == "investment", Account.status != "closed")
         .all()
     )
     for acct in manual_invest:
@@ -664,8 +669,10 @@ def _build_portfolio_status_bundle(db: Session, horizon: str, *, today: Optional
         if latest is not None and baseline is not None:
             la_raw = float(latest.total_assets or 0)
             ba_raw = float(baseline.total_assets or 0)
-            lb = latest.account_balances or {}
-            bb = baseline.account_balances or {}
+            # Assets only, to stay parallel to total_assets above.
+            signs = {k: s for k, s in balance_signs(db).items() if s > 0}
+            lb = net_contributions(latest.account_balances, signs)
+            bb = net_contributions(baseline.account_balances, signs)
             la = la_raw
             ba = ba_raw
             accounts_added = 0
@@ -673,10 +680,6 @@ def _build_portfolio_status_bundle(db: Session, horizon: str, *, today: Optional
             if lb and bb:
                 common = set(lb.keys()) & set(bb.keys())
                 if common:
-                    # Account_balances is signed (assets positive,
-                    # liabilities negative). Filter to positives only so
-                    # this stays an "assets" metric, parallel to
-                    # total_assets above.
                     la = round(sum(max(float(lb[i] or 0), 0) for i in common), 2)
                     ba = round(sum(max(float(bb[i] or 0), 0) for i in common), 2)
                     accounts_added = len(set(lb.keys()) - set(bb.keys()))

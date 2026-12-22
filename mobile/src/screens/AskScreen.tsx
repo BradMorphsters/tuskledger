@@ -12,10 +12,10 @@
  *      reached, and every such answer is labelled "answered on this phone".
  *
  * Read-only, insight-only, like the laptop's Ask panel: there is no action
- * path here and nothing is written back. History is kept in memory for the
- * session only (a chat about your finances shouldn't outlive the app).
+ * path here and nothing is written back. The conversation is kept in memory
+ * only (ask/chatStore.ts): it survives the lock, but not the app.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -27,35 +27,32 @@ import {
   Text,
   TextInput,
   View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  beginQuestion,
+  finishQuestion,
+  greet,
+  hasQuestions,
+  markRated,
+  setDraft,
+  setScrollY,
+  useChatStore,
+  type Message,
+  type Reply,
+} from '../ask/chatStore';
 import { flagAnswer } from '../ask/flags';
 import { parseLocalIntent } from '../ask/intent';
-import { answerLocally, type LocalAnswer } from '../ask/local';
+import { answerLocally } from '../ask/local';
+import MicButton from '../ask/MicButton';
 import Chip from '../components/Chip';
-import Screen from '../components/Screen';
+import MaskedText from '../components/MaskedText';
+import Screen, { SCREEN_HEADER_HEIGHT } from '../components/Screen';
 import { askTusk, AuthError, fetchBriefing, NetworkError } from '../sync/api';
-import type { AskTurnWire } from '../sync/types';
-import { colors, layout, radius, space, type } from '../theme';
-
-type Origin = 'laptop' | 'phone' | 'system';
-
-interface Message {
-  id: string;
-  who: 'you' | 'tusk';
-  text: string;
-  origin?: Origin;
-  /** Provenance line under a Tusk answer. */
-  basis?: string;
-  rows?: LocalAnswer['rows'];
-  pending?: boolean;
-  /** The question this reply answers (for the review log). */
-  q?: string;
-  /** Retriever / parser intent and assistant provenance, when known. */
-  intent?: string | null;
-  source?: string | null;
-  /** 👍/👎 given on this reply. */
-  rated?: 'up' | 'down';
-}
+import { layout, makeStyles, radius, space, useTheme } from '../theme';
 
 const SUGGESTIONS = [
   'How much have I spent this month?',
@@ -65,9 +62,6 @@ const SUGGESTIONS = [
   'Biggest purchases this month',
   'How am I doing on my budget?',
 ];
-
-let nextId = 1;
-const mid = () => String(nextId++);
 
 function sourceLabel(source: string, grounded: boolean): string {
   switch (source) {
@@ -79,54 +73,100 @@ function sourceLabel(source: string, grounded: boolean): string {
   }
 }
 
+/** Closer to the end than this counts as being there. */
+const END_SLACK = 40;
+
+/**
+ * Follows the end of the list, unless the user has scrolled away from it.
+ * Then the place is kept, across a lock too. Only a drag moves it, so the
+ * list's own animated scrolls are never mistaken for the user's.
+ */
+function useKeptScroll(listRef: RefObject<FlatList<Message> | null>) {
+  return useMemo(() => {
+    let content = 0;
+    let view = 0;
+    let byHand = false;
+    // The rows are drawn in batches; keep placing until there are enough.
+    let restore = useChatStore.getState().scrollY;
+    const place = () => {
+      if (restore == null || view === 0) return;
+      listRef.current?.scrollToOffset({ offset: restore, animated: false });
+      if (content - view >= restore) restore = null;
+    };
+    const toEnd = () => {
+      byHand = false;
+      restore = null;
+      listRef.current?.scrollToEnd({ animated: true });
+    };
+    const listProps = {
+      scrollEventThrottle: 100,
+      onLayout: (e: LayoutChangeEvent) => {
+        view = e.nativeEvent.layout.height;
+        place();
+      },
+      onContentSizeChange: (_w: number, h: number) => {
+        content = h;
+        if (useChatStore.getState().scrollY == null) toEnd();
+        else place();
+      },
+      onScrollBeginDrag: () => {
+        byHand = true;
+        restore = null;
+      },
+      onScroll: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+        if (!byHand) return;
+        const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+        const left = contentSize.height - layoutMeasurement.height - contentOffset.y;
+        setScrollY(left <= END_SLACK ? null : Math.max(0, contentOffset.y));
+      },
+    };
+    return { listProps, toEnd };
+  }, [listRef]);
+}
+
 export default function AskScreen() {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
+  const insets = useSafeAreaInsets();
+  const { colors, type, scheme } = useTheme();
+  const styles = useStyles();
+  const messages = useChatStore((s) => s.messages);
+  const text = useChatStore((s) => s.draft);
+  const busy = useChatStore((s) => s.busy);
+  const epoch = useChatStore((s) => s.epoch);
   const listRef = useRef<FlatList<Message>>(null);
+  const { listProps, toEnd } = useKeptScroll(listRef);
 
   // Greeting: the laptop's proactive briefing when reachable, else a plain
-  // hello that says what the phone can answer on its own.
+  // hello that says what the phone can answer on its own. Not cancelled on
+  // unmount: the store drops it if it no longer fits.
   useEffect(() => {
-    let cancelled = false;
+    if (hasQuestions(useChatStore.getState().messages)) return;
     (async () => {
       try {
         const b = await fetchBriefing();
-        if (cancelled) return;
         if (b?.briefing) {
-          setMessages([{ id: mid(), who: 'tusk', text: b.briefing, origin: 'laptop' }]);
+          greet(epoch, b.briefing, 'laptop');
           return;
         }
       } catch {
         // fall through to the offline greeting
       }
-      if (!cancelled) {
-        setMessages([{
-          id: mid(), who: 'tusk', origin: 'system',
-          text: "I can't reach your laptop right now, so I'll answer what I can from this phone's copy: spending by category or store, balances, net worth, bills and budget.",
-        }]);
-      }
+      greet(
+        epoch,
+        "I can't reach your laptop right now, so I'll answer what I can from this phone's copy: spending by category or store, balances, net worth, bills and budget.",
+        'system',
+      );
     })();
-    return () => { cancelled = true; };
-  }, []);
+  }, [epoch]);
 
-  const historyFor = (msgs: Message[]): AskTurnWire[] =>
-    msgs.filter((m) => !m.pending && m.origin !== 'system').slice(-6).map((m) => ({ who: m.who, text: m.text }));
-
+  // Everything here goes through the store, never local state: the app may
+  // lock, and unmount this screen, before the answer comes.
   const send = useCallback(async (raw?: string) => {
-    const question = (raw ?? text).trim();
-    if (!question || busy) return;
-    setText('');
-    setBusy(true);
-    const you: Message = { id: mid(), who: 'you', text: question };
-    const pendingId = mid();
-    setMessages((m) => [...m, you, { id: pendingId, who: 'tusk', text: '', pending: true }]);
-    const history = historyFor(messages);
+    const question = (raw ?? useChatStore.getState().draft).trim();
+    const ticket = beginQuestion(question);
+    if (!ticket) return;
 
-    const finish = (reply: Omit<Message, 'id' | 'who'>) => {
-      setMessages((m) => m.map((x) => (x.id === pendingId ? { id: pendingId, who: 'tusk', ...reply } : x)));
-      setBusy(false);
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
+    const finish = (reply: Reply) => {
+      if (finishQuestion(ticket, reply)) setTimeout(toEnd, 50);
     };
 
     const intent = parseLocalIntent(question);
@@ -143,7 +183,7 @@ export default function AskScreen() {
       });
     };
     try {
-      const r = await askTusk(question, history);
+      const r = await askTusk(question, ticket.history);
       // The laptop found nothing grounded, but the phone's own parser knows this one → use it
       // rather than showing a refusal (the laptop's catalog and the phone's overlap but aren't equal).
       if (!r.found && intent && intent.kind !== 'help') {
@@ -175,7 +215,7 @@ export default function AskScreen() {
           : e instanceof Error ? e.message : 'Something went wrong asking your laptop.',
       });
     }
-  }, [text, busy, messages]);
+  }, [toEnd]);
 
   /**
    * 👍/👎 → the review log. A 👎 offers an optional one-line note ("wrong store",
@@ -184,7 +224,7 @@ export default function AskScreen() {
    */
   const rate = useCallback((item: Message, rating: 'up' | 'down') => {
     const submit = async (comment?: string) => {
-      setMessages((m) => m.map((x) => (x.id === item.id ? { ...x, rated: rating } : x)));
+      markRated(item.id, rating);
       try {
         await flagAnswer({
           question: item.q ?? '',
@@ -227,16 +267,21 @@ export default function AskScreen() {
             </View>
           ) : (
             <>
-              <Text style={[type.body, mine && { color: colors.onAccent }]}>{item.text}</Text>
+              {/* Your own words stay as typed; Tusk's figures follow "Hide amounts". */}
+              {mine ? (
+                <Text style={[type.body, { color: colors.onAccent }]}>{item.text}</Text>
+              ) : (
+                <MaskedText style={type.body}>{item.text}</MaskedText>
+              )}
               {item.rows && item.rows.length > 0 && (
                 <View style={styles.rows}>
                   {item.rows.map((r, i) => (
                     <View key={`${r.label}-${i}`} style={styles.row}>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={[type.small, { color: colors.text }]} numberOfLines={1}>{r.label}</Text>
-                        {r.sub ? <Text style={type.small} numberOfLines={1}>{r.sub}</Text> : null}
+                        {r.sub ? <MaskedText style={type.small} numberOfLines={1}>{r.sub}</MaskedText> : null}
                       </View>
-                      <Text style={[type.small, styles.tabular, { color: colors.text }]}>{r.value}</Text>
+                      <MaskedText style={[type.small, styles.tabular, { color: colors.text }]}>{r.value}</MaskedText>
                     </View>
                   ))}
                 </View>
@@ -271,21 +316,21 @@ export default function AskScreen() {
     );
   };
 
-  const showSuggestions = messages.filter((m) => m.who === 'you').length === 0;
+  const showSuggestions = !hasQuestions(messages);
 
   return (
     <Screen title="Ask Tusk" scroll={false} banner={false}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}>
+        keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + SCREEN_HEADER_HEIGHT : 0}>
         <FlatList
           ref={listRef}
           data={messages}
           keyExtractor={(m) => m.id}
           renderItem={renderItem}
           contentContainerStyle={styles.list}
-          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+          {...listProps}
           keyboardShouldPersistTaps="handled"
           ListFooterComponent={
             showSuggestions ? (
@@ -300,17 +345,19 @@ export default function AskScreen() {
         <View style={styles.inputRow}>
           <TextInput
             value={text}
-            onChangeText={setText}
+            onChangeText={setDraft}
             placeholder="Ask about your money…"
             placeholderTextColor={colors.textFaint}
             style={styles.input}
             returnKeyType="send"
+            keyboardAppearance={scheme}
             onSubmitEditing={() => send()}
             editable={!busy}
             multiline
             maxLength={600}
             accessibilityLabel="Question"
           />
+          <MicButton disabled={busy} />
           <Pressable
             onPress={() => send()}
             disabled={busy || !text.trim()}
@@ -326,7 +373,7 @@ export default function AskScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors, type }) => ({
   list: {
     paddingHorizontal: layout.screenPad,
     paddingTop: space(2),
@@ -425,4 +472,4 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingVertical: space(2),
   },
-});
+}));

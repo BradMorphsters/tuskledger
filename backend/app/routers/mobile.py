@@ -26,8 +26,8 @@ Why this router is structurally different from the others:
     here for transactions or accounts. If we ever loosen the
     read-only-by-design constraint on mobile, those become explicit
     additions, not implicit because we forgot to gate them. (POST /ask
-    asks a question; POST /ask/feedback files a note about an answer —
-    neither touches the ledger.)
+    asks a question; POST /ask/feedback files a note about an answer; POST
+    /voice/transcribe turns speech into text — none touches the ledger.)
 
 Pairing flow (high level):
 
@@ -936,6 +936,43 @@ def insights(
     )
 
 
+# ─── Documents for the secondary screens ────────────────────────────────
+
+class DocsResponse(BaseModel):
+    """Recurring, cash flow, loans, goals and the rest, each built by
+    services/mobile_docs.py from the function its web page uses. Untyped for
+    the same reason as InsightsResponse; the client-side contract is
+    mobile/src/docs/types.ts. A phone finds out whether the laptop has this
+    endpoint from its 404, so it needed no schema_version bump."""
+    docs_version: int
+    generated_at: datetime.datetime
+    as_of: datetime.date
+    docs: dict[str, dict]
+
+
+@router.get("/docs", response_model=DocsResponse)
+def docs(
+    keys: Optional[str] = Query(
+        None, max_length=400,
+        description="Comma-separated documents to build. Omit for all of them.",
+    ),
+    device: DeviceToken = Depends(require_device_token),
+    db: Session = Depends(get_db),
+):
+    """Read-only documents for the phone. One that can't be built comes back
+    as {ok: false, error: <code>} and leaves the others untouched."""
+    from app.services.mobile_docs import DOCS_VERSION, build_docs
+
+    today = datetime.date.today()
+    wanted = None if keys is None else list(dict.fromkeys(k.strip() for k in keys.split(",") if k.strip()))
+    return DocsResponse(
+        docs_version=DOCS_VERSION,
+        generated_at=utcnow(),
+        as_of=today,
+        docs=build_docs(db, today, wanted),
+    )
+
+
 # ─── Ask Tusk from the phone (schema_version >= 6) ──────────────────────
 #
 # The phone reuses the laptop's Ask Tusk brain (services/assistant.answer —
@@ -1061,6 +1098,60 @@ def mobile_ask_feedback(
         except Exception:  # noqa: BLE001 — one bad item must not lose the rest of the batch
             continue
     return AskFeedbackResponse(recorded=len(ids), ids=ids)
+
+
+# ─── Speaking a question (optional; needs the laptop's voice engine) ────
+
+class VoiceStatus(BaseModel):
+    can_transcribe: bool
+
+
+class TranscribeResponse(BaseModel):
+    text: str
+
+
+# A minute of 16 kHz mono 16-bit WAV is under 2 MB; the phone stops there.
+_VOICE_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _can_transcribe() -> bool:
+    from app.services import voice
+
+    s = voice.status()
+    return bool(s["enabled"] and s["stt_available"])
+
+
+@router.get("/voice/status", response_model=VoiceStatus)
+def mobile_voice_status(device: DeviceToken = Depends(require_device_token)):
+    """Whether the phone should offer its microphone button."""
+    return VoiceStatus(can_transcribe=_can_transcribe())
+
+
+@router.post("/voice/transcribe", response_model=TranscribeResponse)
+async def mobile_transcribe(
+    request: Request,
+    device: DeviceToken = Depends(require_device_token),
+):
+    """A spoken question (16 kHz mono WAV as the raw body) as text, worked out
+    on this laptop. The recording is not kept, and nothing is answered here:
+    the phone shows the words and the owner decides whether to ask them."""
+    from app.services import voice
+
+    if not _can_transcribe():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Speech-to-text isn't set up on this laptop.")
+    audio = bytearray()
+    async for chunk in request.stream():
+        audio += chunk
+        if len(audio) > _VOICE_MAX_BYTES:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Recording too long.")
+    if not audio.startswith(b"RIFF"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Expected a WAV recording.")
+    try:
+        # On this thread, like the web's /assistant/voice/transcribe: the
+        # model is shared, and MLX ties it to the thread that loaded it.
+        return TranscribeResponse(text=voice.transcribe(bytes(audio)))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Couldn't make out the recording.") from exc
 
 
 class BriefingResponse(BaseModel):

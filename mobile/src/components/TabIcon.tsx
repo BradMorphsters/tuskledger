@@ -2,24 +2,27 @@
  * TabIcon — minimalist geometric tab-bar icons drawn with plain Views.
  *
  * Why not an icon font: @expo/vector-icons isn't physically installed
- * in this project and the brief is zero new dependencies. Four tiny
+ * in this project and the brief is zero new dependencies. A few tiny
  * compositions of rounded rectangles read crisply at tab-bar size and
  * tint cleanly with the navigator's active/inactive colors:
  *
- *   dashboard     2×2 grid of rounded tiles
- *   transactions  three list bars of decreasing width
- *   investments   three ascending chart columns
- *   ask           speech bubble with a small tail
- *   settings      two slider tracks with offset knobs
+ *   home      house: a turned square for the roof over a body with a door
+ *   spending  payment card with its stripe and chip punched out
+ *   wealth    three ascending chart columns
+ *   ask       speech bubble with a small tail
+ *   settings  gear: a ring with eight teeth (Screen header)
+ *   back      chevron (Screen header)
  */
 import { StyleSheet, View } from 'react-native';
+import { extraColors, useTheme } from '../theme';
 
 export type TabIconName =
-  | 'dashboard'
-  | 'transactions'
-  | 'investments'
+  | 'home'
+  | 'spending'
+  | 'wealth'
   | 'ask'
-  | 'settings';
+  | 'settings'
+  | 'back';
 
 interface Props {
   name: TabIconName;
@@ -28,49 +31,77 @@ interface Props {
 }
 
 export default function TabIcon({ name, color, size = 24 }: Props) {
+  const { scheme } = useTheme();
   const s = size;
   switch (name) {
-    case 'dashboard': {
-      const tile = {
-        width: s * 0.42,
-        height: s * 0.42,
-        borderRadius: s * 0.12,
-        backgroundColor: color,
-      };
+    case 'home': {
       return (
         <View style={[styles.box, { width: s, height: s }]}>
-          <View style={styles.gridRow}>
-            <View style={tile} />
-            <View style={[tile, { opacity: 0.55 }]} />
-          </View>
-          <View style={[styles.gridRow, { marginTop: s * 0.12 }]}>
-            <View style={[tile, { opacity: 0.55 }]} />
-            <View style={tile} />
+          <View
+            style={{
+              position: 'absolute',
+              top: s * 0.14,
+              width: s * 0.62,
+              height: s * 0.62,
+              borderRadius: s * 0.1,
+              backgroundColor: color,
+              transform: [{ rotate: '45deg' }],
+            }}
+          />
+          {/* Covers the roof square's lower corner. */}
+          <View
+            style={{
+              position: 'absolute',
+              top: s * 0.45,
+              width: s * 0.68,
+              height: s * 0.5,
+              borderBottomLeftRadius: s * 0.12,
+              borderBottomRightRadius: s * 0.12,
+              backgroundColor: color,
+              alignItems: 'center',
+              justifyContent: 'flex-end',
+            }}>
+            <View
+              style={{
+                width: s * 0.2,
+                height: s * 0.28,
+                borderTopLeftRadius: s * 0.06,
+                borderTopRightRadius: s * 0.06,
+                backgroundColor: extraColors[scheme].iconCutout,
+              }}
+            />
           </View>
         </View>
       );
     }
-    case 'transactions': {
-      const bar = (w: number, o = 1) => (
-        <View
-          style={{
-            width: s * w,
-            height: s * 0.14,
-            borderRadius: s * 0.07,
-            backgroundColor: color,
-            opacity: o,
-          }}
-        />
-      );
+    case 'spending': {
+      const cutout = extraColors[scheme].iconCutout;
       return (
-        <View style={[styles.box, { width: s, height: s, alignItems: 'flex-start', justifyContent: 'center', gap: s * 0.16 }]}>
-          {bar(0.95)}
-          {bar(0.7, 0.7)}
-          {bar(0.85, 0.45)}
+        <View style={[styles.box, { width: s, height: s }]}>
+          <View
+            style={{
+              width: s * 0.98,
+              height: s * 0.7,
+              borderRadius: s * 0.14,
+              backgroundColor: color,
+              overflow: 'hidden',
+            }}>
+            <View style={{ marginTop: s * 0.15, height: s * 0.13, backgroundColor: cutout }} />
+            <View
+              style={{
+                marginTop: s * 0.14,
+                marginLeft: s * 0.13,
+                width: s * 0.24,
+                height: s * 0.09,
+                borderRadius: s * 0.045,
+                backgroundColor: cutout,
+              }}
+            />
+          </View>
         </View>
       );
     }
-    case 'investments': {
+    case 'wealth': {
       const col = (h: number, o = 1) => (
         <View
           style={{
@@ -106,9 +137,9 @@ export default function TabIcon({ name, color, size = 24 }: Props) {
               gap: s * 0.12,
               marginTop: -s * 0.08,
             }}>
-            <View style={{ width: s * 0.12, height: s * 0.12, borderRadius: s * 0.06, backgroundColor: 'rgba(0,0,0,0.45)' }} />
-            <View style={{ width: s * 0.12, height: s * 0.12, borderRadius: s * 0.06, backgroundColor: 'rgba(0,0,0,0.45)' }} />
-            <View style={{ width: s * 0.12, height: s * 0.12, borderRadius: s * 0.06, backgroundColor: 'rgba(0,0,0,0.45)' }} />
+            <View style={{ width: s * 0.12, height: s * 0.12, borderRadius: s * 0.06, backgroundColor: extraColors[scheme].iconCutout }} />
+            <View style={{ width: s * 0.12, height: s * 0.12, borderRadius: s * 0.06, backgroundColor: extraColors[scheme].iconCutout }} />
+            <View style={{ width: s * 0.12, height: s * 0.12, borderRadius: s * 0.06, backgroundColor: extraColors[scheme].iconCutout }} />
           </View>
           <View
             style={{
@@ -126,32 +157,48 @@ export default function TabIcon({ name, color, size = 24 }: Props) {
       );
     }
     case 'settings': {
-      const track = (knobLeft: number) => (
-        <View
-          style={{
-            width: s * 0.95,
-            height: s * 0.12,
-            borderRadius: s * 0.06,
-            backgroundColor: color,
-            opacity: 0.45,
-            justifyContent: 'center',
-          }}>
+      return (
+        <View style={[styles.box, { width: s, height: s }]}>
+          {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
+            <View
+              key={deg}
+              style={{
+                position: 'absolute',
+                width: s * 0.2,
+                height: s * 0.2,
+                borderRadius: s * 0.05,
+                backgroundColor: color,
+                // Turn first, then move out along the turned axis.
+                transform: [{ rotate: `${deg}deg` }, { translateY: -s * 0.38 }],
+              }}
+            />
+          ))}
           <View
             style={{
-              position: 'absolute',
-              left: s * knobLeft,
-              width: s * 0.3,
-              height: s * 0.3,
-              borderRadius: s * 0.15,
-              backgroundColor: color,
+              width: s * 0.72,
+              height: s * 0.72,
+              borderRadius: s * 0.36,
+              borderWidth: s * 0.2,
+              borderColor: color,
             }}
           />
         </View>
       );
+    }
+    case 'back': {
       return (
-        <View style={[styles.box, { width: s, height: s, justifyContent: 'center', gap: s * 0.32 }]}>
-          {track(0.12)}
-          {track(0.55)}
+        <View style={[styles.box, { width: s, height: s }]}>
+          <View
+            style={{
+              width: s * 0.5,
+              height: s * 0.5,
+              marginLeft: s * 0.22,
+              borderLeftWidth: s * 0.11,
+              borderBottomWidth: s * 0.11,
+              borderColor: color,
+              transform: [{ rotate: '45deg' }],
+            }}
+          />
         </View>
       );
     }
@@ -162,12 +209,5 @@ const styles = StyleSheet.create({
   box: {
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  gridRow: {
-    flexDirection: 'row',
-    gap: 0,
-    columnGap: 0,
-    justifyContent: 'space-between',
-    width: '100%',
   },
 });

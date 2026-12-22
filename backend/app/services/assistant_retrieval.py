@@ -1591,25 +1591,21 @@ def retirement(db, start, end, label, question: str = "") -> dict:
 
 
 def trading_tax(db, start, end, label, question: str = "") -> dict:
-    """Realized capital gains this year — net, short vs long term, and wash-sale disallowed. Reuses
-    the trading_tax service. Answers 'realized gains this year', 'short vs long term', 'any wash sales'."""
-    from datetime import date as _date
+    """Realized capital gains this year — net, short vs long term, and wash-sale disallowed. Reads the
+    Trading Tax page's own summary, so the figures match it (taxable accounts only). Answers
+    'realized gains this year', 'short vs long term', 'any wash sales'."""
     try:
-        from app.services.trading_tax import compute_realized_pnl
-        try:
-            res = compute_realized_pnl(db)
-        except TypeError:
-            res = compute_realized_pnl(db, _now().year)
+        from app.routers.investments import trading_tax as trading_tax_page
+        from app.services.mobile_docs import call_endpoint
+        res = call_endpoint(trading_tax_page, db=db, year=_now().year)["summary"]
     except Exception:  # noqa: BLE001
-        res = None
-    if not isinstance(res, dict):
-        return _result("trading_tax", "this year", "I can't compute realized gains yet — I don't see closed lots.", found=False)
-    net = res.get("net_realized")
-    st = res.get("short_term", res.get("short_term_realized"))
-    lt = res.get("long_term", res.get("long_term_realized"))
-    wash = res.get("wash_sale_disallowed")
-    if net is None and st is None and lt is None:
+        return _result("trading_tax", "this year", "I can't work out realized gains right now — the Trading Tax page has the detail.", found=False)
+    net, st, lt, wash = res["net_realized"], res["st_net"], res["lt_net"], res["wash_sale_disallowed"]
+    if not res["match_count"]:
         return _result("trading_tax", "this year", "I don't see any realized gains or losses this year.", found=False)
+    def gain_or_loss(x: float) -> str:
+        return f"a {_money(abs(x))} {'loss' if x < 0 else 'gain'}" if round(x) else _money(0)
+
     q = (question or "").lower()
     if re.search(r"\bwash\b", q):
         w = round(float(wash or 0), 2)
@@ -1633,13 +1629,13 @@ def trading_tax(db, start, end, label, question: str = "") -> dict:
                        facts=[abs(n), 3000, abs(carry)])
     if re.search(r"\b(short|long)[- ]?term\b", q) and (st is not None or lt is not None):
         return _result("trading_tax", "this year",
-                       f"Realized so far: {_money(st or 0)} short-term and {_money(lt or 0)} long-term.",
+                       f"Realized so far this year: {gain_or_loss(st)} short-term and {gain_or_loss(lt)} long-term.",
                        facts=[abs(st or 0), abs(lt or 0)])
     n = round(float(net or 0), 2)
-    ans = f"Your net realized gain/loss this year is about {_money(n)}"
+    ans = f"Your net realized result this year is {gain_or_loss(n)}"
     facts = [abs(n)]
     if st is not None and lt is not None:
-        ans += f" ({_money(st)} short-term, {_money(lt)} long-term)"
+        ans += f" ({gain_or_loss(st)} short-term, {gain_or_loss(lt)} long-term)"
         facts += [abs(st), abs(lt)]
     return _result("trading_tax", "this year", ans + ".", facts=facts)
 

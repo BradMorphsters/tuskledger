@@ -10,6 +10,8 @@ Strategy:
   - Use SQLite's online backup API rather than a raw file copy so we don't
     capture a half-written page mid-WAL-checkpoint.
   - Keep the most recent N daily files; prune older ones.
+  - The planning pages' saved answers (plan_inputs, a small JSON file kept
+    outside the database) are copied beside it, same date, same retention.
   - Idempotent within a day — if today's backup already exists, skip.
   - All failures swallowed and logged. The app must boot even if disk is
     full or the backups dir is read-only — backups should never block sync.
@@ -113,7 +115,27 @@ def _online_backup(src: Path, dst: Path) -> None:
         src_conn.close()
 
 
-def _prune_old_backups(db_path: Path, keep: int) -> int:
+def _backup_plan_inputs(db_path: Path) -> None:
+    """Copy the saved planning answers to `<dbstem>-YYYY-MM-DD.plan-inputs.json`."""
+    from app.services.plan_inputs import file_for
+
+    src = file_for(db_path)
+    if not src.exists():
+        return
+    dst = _today_backup_path(db_path).with_suffix(".plan-inputs.json")
+    if dst.exists():
+        return
+    tmp = dst.with_name(f"{dst.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_bytes(src.read_bytes())
+        _owner_only(tmp)
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    _prune_old_backups(db_path, RETENTION_COUNT, ".plan-inputs.json")
+
+
+def _prune_old_backups(db_path: Path, keep: int, suffix: str = ".db") -> int:
     """Keep only the most recent `keep` backups for this DB. Returns the
     number of files pruned.
 
@@ -123,7 +145,7 @@ def _prune_old_backups(db_path: Path, keep: int) -> int:
     of those existed, each new daily backup was the "oldest" and was deleted
     right after it was written.
     """
-    daily = re.compile(re.escape(db_path.stem) + r"-\d{4}-\d{2}-\d{2}\.db")
+    daily = re.compile(re.escape(db_path.stem) + r"-\d{4}-\d{2}-\d{2}" + re.escape(suffix))
     files = sorted(  # lexical sort = chronological for ISO dates
         p for p in _backup_dir(db_path).iterdir() if daily.fullmatch(p.name)
     )
@@ -160,6 +182,11 @@ def run_startup_backup() -> None:
         _owner_only(db_path)
         for old in _backup_dir(db_path).glob("*.db*"):
             _owner_only(old)
+
+        try:
+            _backup_plan_inputs(db_path)
+        except Exception as e:  # never at the cost of the database's own backup
+            print(f"[backup] plan inputs FAILED: {e!r}", flush=True)
 
         target = _today_backup_path(db_path)
         if target.exists():

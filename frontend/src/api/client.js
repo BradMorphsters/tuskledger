@@ -405,6 +405,12 @@ export const getRetirementProjection = (params = {}) => {
   return request(`/analytics/retirement-projection?${qs}`);
 };
 
+// Saved answers of the Retirement, Trading Tax and Loans pages.
+// Use the usePlanInputs hook rather than calling these from a page.
+export const getPlanInputs = () => request('/settings/plan-inputs');
+export const savePlanInputs = (section, value) =>
+  request(`/settings/plan-inputs/${section}`, { method: 'PUT', body: JSON.stringify(value) });
+
 // Loans — amortization + payoff timelines.
 export const getLoans = () => request('/loans/');
 // Every loan together: totals, debt-free date, payoff plans.

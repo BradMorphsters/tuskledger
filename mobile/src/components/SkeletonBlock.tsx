@@ -14,7 +14,7 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
-import { colors } from '../theme';
+import { useTheme } from '../theme';
 
 interface Props {
   width?: DimensionValue;
@@ -29,6 +29,7 @@ export default function SkeletonBlock({
   radius = 8,
   style,
 }: Props) {
+  const { colors } = useTheme();
   const opacity = useSharedValue(0.45);
 
   useEffect(() => {

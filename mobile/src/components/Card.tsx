@@ -5,8 +5,8 @@
  * `elevated` for the rare card that should sit above its siblings.
  */
 import { ReactNode } from 'react';
-import { StyleSheet, View, ViewStyle } from 'react-native';
-import { colors, layout } from '../theme';
+import { View, ViewStyle } from 'react-native';
+import { layout, makeStyles } from '../theme';
 
 interface Props {
   children: ReactNode;
@@ -16,6 +16,7 @@ interface Props {
 }
 
 export default function Card({ children, padded = true, elevated = false, style }: Props) {
+  const styles = useStyles();
   return (
     <View
       style={[
@@ -29,7 +30,7 @@ export default function Card({ children, padded = true, elevated = false, style 
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => ({
   card: {
     backgroundColor: colors.surface,
     borderRadius: layout.cardRadius,
@@ -44,4 +45,4 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceElevated,
     borderColor: colors.border,
   },
-});
+}));

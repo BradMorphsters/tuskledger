@@ -16,9 +16,19 @@
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { affordability, parseAmount, type AffordResult } from '../insights/afford';
+import { useMask } from '../privacy';
 import type { SafeToSpendWire } from '../sync/types';
-import { colors, formatCurrency, formatDate, radius, space, type } from '../theme';
+import {
+  formatCurrency,
+  formatDate,
+  makeStyles,
+  type Palette,
+  radius,
+  space,
+  useTheme,
+} from '../theme';
 import Card from './Card';
+import MaskedText from './MaskedText';
 import MoneyText from './MoneyText';
 import SectionHeader from './SectionHeader';
 
@@ -28,7 +38,7 @@ interface Props {
   generatedAt?: string;
 }
 
-function verdictCopy(r: AffordResult, data: SafeToSpendWire): { title: string; detail: string; color: string } {
+function verdictCopy(r: AffordResult, data: SafeToSpendWire, colors: Palette): { title: string; detail: string; color: string } {
   const payday = formatDate(data.next_paycheck_date);
   switch (r.verdict) {
     case 'yes':
@@ -55,6 +65,9 @@ function verdictCopy(r: AffordResult, data: SafeToSpendWire): { title: string; d
 }
 
 export default function SafeToSpendCard({ data, generatedAt }: Props) {
+  const { colors, type, scheme } = useTheme();
+  const styles = useStyles();
+  const { mask, say } = useMask();
   const [text, setText] = useState('');
   const [showBreakdown, setShowBreakdown] = useState(false);
 
@@ -98,7 +111,7 @@ export default function SafeToSpendCard({ data, generatedAt }: Props) {
         right={<Text style={type.small}>estimate</Text>}
       />
       <Card elevated>
-        <View accessibilityLabel={`Safe to spend ${formatCurrency(data.safe_to_spend)} ${paydayLabel}`}>
+        <View accessible accessibilityLabel={`Safe to spend ${say(formatCurrency(data.safe_to_spend))} ${paydayLabel}`}>
           <MoneyText
             value={data.safe_to_spend}
             size="display"
@@ -117,6 +130,7 @@ export default function SafeToSpendCard({ data, generatedAt }: Props) {
             placeholder="Can I afford…"
             placeholderTextColor={colors.textFaint}
             keyboardType="decimal-pad"
+            keyboardAppearance={scheme}
             returnKeyType="done"
             style={styles.input}
             accessibilityLabel="Amount to check"
@@ -133,14 +147,15 @@ export default function SafeToSpendCard({ data, generatedAt }: Props) {
           )}
         </View>
         {result && (() => {
-          const v = verdictCopy(result, data);
+          const v = verdictCopy(result, data, colors);
           return (
             <View
               style={[styles.verdict, { borderColor: v.color }]}
+              accessible
               accessibilityLiveRegion="polite"
-              accessibilityLabel={`${v.title}. ${v.detail}`}>
+              accessibilityLabel={`${v.title}. ${say(v.detail)}`}>
               <Text style={[type.h2, { color: v.color }]}>{v.title}</Text>
-              <Text style={[type.small, { marginTop: space(1), color: colors.text }]}>{v.detail}</Text>
+              <MaskedText style={[type.small, { marginTop: space(1), color: colors.text }]}>{v.detail}</MaskedText>
             </View>
           );
         })()}
@@ -163,9 +178,9 @@ export default function SafeToSpendCard({ data, generatedAt }: Props) {
             <View style={styles.divider} />
             <Line label="Safe to spend" value={data.safe_to_spend} bold />
             {data.savings_cash > 0 && (
-              <Text style={[type.small, { marginTop: space(2) }]}>
+              <MaskedText style={[type.small, { marginTop: space(2) }]}>
                 + {formatCurrency(data.savings_cash)} in savings, not counted.
-              </Text>
+              </MaskedText>
             )}
             {data.bills.length > 0 && (
               <View style={{ marginTop: space(3) }}>
@@ -183,7 +198,7 @@ export default function SafeToSpendCard({ data, generatedAt }: Props) {
             )}
             {data.notes.map((n) => (
               <Text key={n} style={[type.small, { marginTop: space(2), color: colors.textFaint }]}>
-                {n}
+                {mask(n)}
               </Text>
             ))}
             {generatedAt && (
@@ -199,6 +214,8 @@ export default function SafeToSpendCard({ data, generatedAt }: Props) {
 }
 
 function Line({ label, value, bold = false }: { label: string; value: number; bold?: boolean }) {
+  const { colors, type } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.line}>
       <Text style={[type.small, bold && { color: colors.text, fontWeight: '600' }]} numberOfLines={1}>
@@ -209,7 +226,7 @@ function Line({ label, value, bold = false }: { label: string; value: number; bo
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors, type }) => ({
   askRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -267,4 +284,4 @@ const styles = StyleSheet.create({
     gap: space(2),
     marginTop: space(1.5),
   },
-});
+}));

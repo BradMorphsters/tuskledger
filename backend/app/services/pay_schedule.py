@@ -74,12 +74,17 @@ def _store_path(db: Session) -> Optional[Path]:
         database = None
     if not database or database == ":memory:":
         return None
+    return file_for(Path(database))
+
+
+def file_for(database: Path) -> Path:
+    """Where the overrides for this database file are kept."""
     from app.config import settings
 
     configured = (getattr(settings, "PAY_SCHEDULE_DIR", "") or os.environ.get("PAY_SCHEDULE_DIR") or "").strip()
     base = (Path(os.path.expanduser(configured)) if configured
             else Path(__file__).resolve().parents[2] / "var" / "pay_schedules")
-    return base / f"{Path(database).stem}.json"
+    return base / f"{database.stem}.json"
 
 
 def _memory_key(db: Session) -> str:

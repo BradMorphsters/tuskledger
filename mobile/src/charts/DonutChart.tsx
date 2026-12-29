@@ -200,5 +200,5 @@ function Segment({
 }
 
 const styles = StyleSheet.create({
-  centre: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  centre: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
 });

@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, Pressable, View } from 'react-native';
 import { haptic } from '../haptics';
 import { fetchVoiceStatus, NetworkError, transcribe } from '../sync/api';
+import { laptopAnswers } from '../sync/connect';
 import { useSyncStore } from '../sync/manager';
 import { layout, makeStyles, useTheme } from '../theme';
 import { setDraft, useChatStore } from './chatStore';
@@ -16,6 +17,8 @@ import { canRecord, cancelRecording, deleteRecording, MicrophoneDenied, startRec
 
 /** The laptop refuses much longer ones. */
 const MAX_MS = 60_000;
+
+const NEEDS_LAPTOP = 'It turns speech into text, so this needs your home Wi-Fi or Tailscale. You can still type.';
 
 type Phase = 'idle' | 'starting' | 'recording' | 'transcribing';
 
@@ -84,7 +87,7 @@ export default function MicButton({ disabled }: { disabled: boolean }) {
       }
     } catch (e) {
       if (e instanceof NetworkError) {
-        Alert.alert("Couldn't reach your laptop", 'It turns speech into text, so this needs your home Wi-Fi. You can still type.');
+        Alert.alert("Couldn't reach your laptop", NEEDS_LAPTOP);
       } else {
         Alert.alert("Couldn't make that out", 'Your laptop had trouble with the recording. Try again, or type it.');
       }
@@ -97,6 +100,14 @@ export default function MicButton({ disabled }: { disabled: boolean }) {
   const start = useCallback(async () => {
     if (now.current !== 'idle') return;
     setPhase('starting');
+    // Before they speak, not after. An online start isn't held up by this.
+    if (useSyncStore.getState().status === 'offline' && !(await laptopAnswers())) {
+      if ((now.current as Phase) !== 'starting') return;
+      setPhase('idle');
+      Alert.alert("Can't reach your laptop", NEEDS_LAPTOP);
+      return;
+    }
+    if ((now.current as Phase) !== 'starting') return;
     try {
       await startRecording();
       // Discarded (another app, the lock) while it was starting.

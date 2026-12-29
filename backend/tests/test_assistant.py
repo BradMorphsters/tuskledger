@@ -78,14 +78,14 @@ def test_ask_accepts_history_field(client):
 
 def test_briefing_text_reads_real_numbers():
     snap = {
-        "net_worth_change": {"latest_net_worth_dollars": 848415.0, "change_dollars": 15000.0,
+        "net_worth_change": {"latest_net_worth_dollars": 612345.0, "change_dollars": 15000.0,
                              "horizon_label": "over 30 days", "no_data": False},
         "spending_total": {"total_spent_dollars": 4200.0, "horizon_label": "this month", "no_data": False},
         "research": {"alerts": [{"severity": "high", "message": "USAR filed a shelf."}],
                      "data_freshness": {"stale": True}},
     }
     t = asst._briefing_text(snap)
-    assert "$848,415" in t and "up $15,000" in t
+    assert "$612,345" in t and "up $15,000" in t
     assert "$4,200" in t
     assert "USAR filed a shelf." in t
     assert "stale" in t.lower()

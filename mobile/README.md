@@ -1,7 +1,8 @@
 # Tusk Ledger — iOS app
 
 Native(-ish) iPhone client for Tusk Ledger. Built with Expo + React
-Native + TypeScript. Talks to your **laptop** over your **home Wi-Fi**.
+Native + TypeScript. Talks to your **laptop** over your **home Wi-Fi**, or from
+anywhere through [Tailscale](https://tailscale.com) (see [Away from home](#away-from-home)).
 
 The phone keeps a local SQLite mirror of your accounts and
 transactions, syncs deltas from the laptop in the background, and
@@ -93,11 +94,11 @@ pulling changes that touch the lockfile.
 
 You'll need:
 
-- Node 20+ and npm.
+- Node 22.13+ (or 24.3+) and npm.
 - The Expo CLI is invoked via `npx`; nothing global to install.
 - Expo Go on your iPhone (App Store, free) — for the fastest "see it
-  on the phone" loop. **Note:** Expo Go SDK 51 doesn't include
-  expo-camera by default; for QR scanning you need a development build
+  on the phone" loop. **Note:** Expo Go must support SDK 58;
+  if the App Store version doesn't yet, use a development build. For QR scanning you need a development build
   (Step 4) or just use the manual-code fallback while testing.
 
 ### 3. Run in Expo Go (fastest)
@@ -139,7 +140,9 @@ an installed dev build through `npm start`; native code does not. Version
 `expo-audio`, `expo-background-task` and `expo-task-manager` (plus `@react-navigation/stack`, JavaScript only), so run
 `npm ci` and then a fresh `eas build`. Don't
 point an older build at this version: react-native-svg stops the app at
-launch when its native half is missing.
+launch when its native half is missing. Version 0.4.0 moved to Expo SDK 58
+(React Native 0.88), which changes the native half of everything and needs
+iOS 16.4 or later.
 
 ### 5. Pair the phone
 
@@ -183,6 +186,43 @@ just like the dev build. If a tester wants to actually use the app
 they need to be on your home Wi-Fi at the moment they pair. There's
 no cloud server involved — that's the whole point of this
 architecture.
+
+---
+
+## Away from home
+
+Install Tailscale on the laptop and the phone, signed in to the same account,
+and keep the laptop awake with Tusk Ledger running. There is nothing to set in
+the app: after the next sync at home, Settings → Connection → Away from home
+says "Through Tailscale".
+
+- The laptop reports its Tailscale address in `/api/mobile/manifest`
+  (`remote_url`), and the phone saves it next to the home one.
+- `src/sync/connect.ts` picks the address: Tailscale if it answers, otherwise
+  home. An address must first answer `/api/mobile/hello` with the paired
+  laptop's id. That request carries no token, so a stranger's device that has
+  the laptop's address on another Wi-Fi never receives it.
+- Traffic is plain HTTP inside Tailscale's encryption. `app.json` has an App
+  Transport Security exception for Tailscale's range, 100.64.0.0/10.
+- Only the paired phone's token is accepted there. Everything else needs the
+  Tusk Ledger login, as on the home Wi-Fi (`backend/app/request_trust.py`).
+  Leave `TRUST_LAN_CLIENTS` off.
+- Tailscale lets your own devices reach every port on each other. An access
+  rule that allows only the phone to the laptop's port 8000 is tighter.
+
+---
+
+## Without the laptop
+
+Every screen reads the copy on the phone, however old, and opens without
+waiting for the network. What needs the laptop: new data, changing demo mode,
+speech to text, and Ask questions outside `src/ask/intent.ts`.
+
+- An address check that fails counts for 30 seconds, so only the first request
+  waits (6 seconds at most). A sync and a return to the app always check again.
+- After a failed sync, Ask gives the laptop 1.5 seconds before the phone
+  answers by itself.
+- Nothing may erase the copy before its replacement has arrived.
 
 ---
 
@@ -364,7 +404,7 @@ don't need APNs.
 
 **"Couldn't reach 192.168.1.x:8000"**
 → The laptop is asleep, Tusk Ledger isn't running, or you're not on
-the same Wi-Fi. Check that uvicorn is bound to `0.0.0.0` (not
+the same Wi-Fi (or, away from home, Tailscale is off on either device). Check that uvicorn is bound to `0.0.0.0` (not
 `127.0.0.1`) and that `LAN_SYNC_ENABLED=true` is set.
 
 **"Pairing code expired"**

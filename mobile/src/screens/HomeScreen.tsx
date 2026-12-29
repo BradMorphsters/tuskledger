@@ -18,7 +18,7 @@ import Screen from '../components/Screen';
 import WeeklyDigestCard from '../components/WeeklyDigestCard';
 import { transactionById } from '../db/homeQueries';
 import type { TransactionRow as Tx } from '../db/queries';
-import type { AttentionTarget } from '../home/attention';
+import { isoDay, type AttentionTarget } from '../home/attention';
 import BillsCard from '../home/BillsCard';
 import BudgetsCard from '../home/BudgetsCard';
 import FirstRun from '../home/FirstRun';
@@ -75,13 +75,13 @@ export default function HomeScreen() {
         )}
         <NeedsAttention data={data} onOpen={openAttention} />
         <MonthCard month={data.month} now={data.now} onOpen={links.spending} />
-        {insights?.weekly_digest && <Digest digest={insights.weekly_digest} />}
+        {insights?.weekly_digest && <Digest digest={insights.weekly_digest} today={isoDay(data.now)} />}
         <BillsCard bills={data.bills} onOpen={links.account} />
         <BudgetsCard budget={data.budget} now={data.now} onOpen={links.spending} />
         <PaceCard pace={data.pace} onOpen={links.spending} />
         <RecentActivity recent={data.recent} onOpen={setTx} onSeeAll={links.transactions} />
         {insights?.safe_to_spend && (
-          <SafeToSpend data={insights.safe_to_spend} generatedAt={insights.generated_at} />
+          <SafeToSpend data={insights.safe_to_spend} today={isoDay(data.now)} generatedAt={insights.generated_at} />
         )}
       </Animated.View>
     );

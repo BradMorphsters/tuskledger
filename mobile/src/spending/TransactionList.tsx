@@ -54,7 +54,7 @@ export default function TransactionList({
       onEndReachedThreshold={0.6}
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
-      ListHeaderComponent={header}
+      ListHeaderComponent={header ?? undefined}
       ListEmptyComponent={loading ? <RowsSkeleton /> : empty}
       contentContainerStyle={styles.content}
       refreshControl={

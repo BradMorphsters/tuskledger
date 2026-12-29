@@ -13,7 +13,7 @@ from app.database import get_db
 from app.main import app
 from app.models import Account, Holding, InvestmentTransaction, Security
 from app.services import assistant_retrieval as retrieval
-from app.services.trading_tax import is_tax_advantaged
+from app.services.trading_tax import TAX_ADVANTAGED_SUBTYPES, is_tax_advantaged, retirement_bucket
 
 D = datetime.date
 
@@ -152,6 +152,82 @@ def test_excluded_from_retirement_is_still_taxed_and_harvestable(client, db):
 ])
 def test_is_tax_advantaged(bucket, subtype, untaxed):
     assert is_tax_advantaged(bucket, subtype) is untaxed
+
+
+@pytest.mark.parametrize("bucket, subtype, expected", [
+    (None, "ira", "tax_deferred"), (None, "401K", "tax_deferred"), ("", "sep ira", "tax_deferred"),
+    (None, "roth", "roth"), (None, "Roth 401k", "roth"), (None, "hsa", "hsa"),
+    ("taxable", "ira", "taxable"), ("excluded", "401k", "excluded"), ("roth", "401k", "roth"),  # the owner's choice wins
+    (None, "retirement", "taxable"), (None, "pension", "taxable"), (None, "529", "taxable"),
+    (None, "brokerage", "taxable"), (None, None, "taxable"),
+])
+def test_retirement_bucket(bucket, subtype, expected):
+    assert retirement_bucket(bucket, subtype) == expected
+
+
+def test_the_two_subtype_rules_agree():
+    from app.services.trading_tax import _BUCKET_BY_SUBTYPE
+
+    assert set(_BUCKET_BY_SUBTYPE) <= TAX_ADVANTAGED_SUBTYPES
+
+
+# ─── "What if I sell": today's date, because that is what it simulates ───
+
+TODAY = D.today()
+LONG_AGO = TODAY - datetime.timedelta(days=800)
+NEW_YEAR = D(TODAY.year, 1, 1)
+
+
+@pytest.fixture()
+def holdings(db):
+    """AAA is held in a brokerage account and, for longer, in an IRA."""
+    taxable, ira = _account(db, "Brokerage", "taxable"), _account(db, "New IRA", None, "ira")
+    for a, ticker, day, kind, price in (
+        (taxable, "OLD", LONG_AGO, "buy", 100.0),
+        (taxable, "OLD", D(TODAY.year - 1, 6, 1), "sell", 900.0),       # last year's gain
+        (taxable, "BBB", LONG_AGO, "buy", 100.0),
+        (taxable, "BBB", NEW_YEAR, "sell", 150.0),
+        (ira, "CCC", LONG_AGO, "buy", 100.0),
+        (ira, "CCC", NEW_YEAR, "sell", 700.0),
+        (ira, "AAA", LONG_AGO - datetime.timedelta(days=90), "buy", 10.0),
+        (taxable, "AAA", LONG_AGO, "buy", 100.0),
+        (ira, "EEE", LONG_AGO, "buy", 10.0),
+    ):
+        _trade(db, a, ticker, day, kind, 10, price)
+    db.commit()
+    return taxable, ira
+
+
+def _preflight(client, ticker, **body):
+    return client.post("/api/investments/trading-tax/preflight",
+                       json={"plaid_security_id": ticker, "quantity": 10, "price": 120.0, **body})
+
+
+def test_preflight_starts_from_the_pages_own_figures(client, holdings):
+    taxable, _ = holdings
+    page = client.get("/api/investments/trading-tax").json()
+    assert page["summary"]["net_realized"] == 500.0
+    for body in ({}, {"sell_account_id": taxable.id}, {"account_id": taxable.id}):
+        out = _preflight(client, "AAA", **body).json()
+        assert out["baseline"]["summary"] == page["summary"]
+        assert out["baseline"]["tax"] == page["tax"]
+        assert out["delta"]["lt_added"] == 200.0        # the brokerage lot, not the IRA's older one
+
+
+@pytest.mark.parametrize("ticker, named", [("AAA", True), ("EEE", True), ("EEE", False)])
+def test_preflight_refuses_shares_in_a_retirement_account(client, holdings, ticker, named):
+    _, ira = holdings
+    r = _preflight(client, ticker, **({"sell_account_id": ira.id} if named else {}))
+    assert r.status_code == 400 and "isn't taxed" in r.json()["detail"]
+
+
+def test_preflight_sees_a_replacement_bought_in_an_ira(client, db, holdings):
+    taxable, ira = holdings
+    _trade(db, ira, "AAA", TODAY - datetime.timedelta(days=5), "buy", 10, 60.0)
+    db.commit()
+    for key in ("sell_account_id", "account_id"):
+        out = _preflight(client, "AAA", price=50.0, **{key: taxable.id}).json()
+        assert out["wash_sale_triggered"] is True and out["delta"]["wash_sale_added"] == 500.0
 
 
 def test_an_untagged_ira_is_recognised_by_its_subtype(client, db):

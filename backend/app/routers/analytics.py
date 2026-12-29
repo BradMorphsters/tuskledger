@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from app.config import settings
-from app.database import get_db
+from app.database import _is_demo_request, get_db
 from app.models import (
     Account, CategoryRule, CreditCardDetail, ManualAsset,
     MortgageDetail, Transaction, NetWorthSnapshot,
@@ -22,10 +22,10 @@ from app.models import (
 from app.schemas.schemas import InsightCard, InsightsResponse, RuleApplyResult
 from app.services.categories import STANDARD_CATEGORIES, CATEGORY_ICONS, map_plaid_category
 from app.services.insights_narrative import (
-    DEMO_NARRATIVE, build_insights_bundle, build_user_prompt, SYSTEM_PROMPT,
+    build_insights_bundle, build_user_prompt, describe, SYSTEM_PROMPT,
 )
-from app.services.llm_ollama import LLMUnavailable, OllamaClient
-from app.services.merchant_normalizer import normalize as normalize_merchant
+from app.services.llm_ollama import LLMUnavailable
+from app.services.merchant_normalizer import normalize as normalize_merchant, same_merchant_key
 from app.services.tax import HSA_LIMITS, hsa_limit
 from app.services.transaction_view import expand
 from app.services.budget_health import budget_adherence
@@ -1744,6 +1744,8 @@ def debt_payoff(db: Session = Depends(get_db)):
             "notes": m.notes,
         })
 
+    household = _apply_loans_page_terms(db, debts)
+
     # Sort: longest-remaining first (mortgage at the top usually). Items
     # that couldn't be projected go to the bottom so the math-known ones
     # are visible without scrolling.
@@ -1751,7 +1753,8 @@ def debt_payoff(db: Session = Depends(get_db)):
 
     total_balance = sum(d["balance"] for d in debts)
     total_interest = sum((d["total_interest_remaining"] or 0) for d in debts)
-    total_monthly = sum((d["monthly_payment"] or 0) for d in debts)
+    # What leaves the bank each month: escrow rides along with a mortgage payment.
+    total_monthly = sum((d["monthly_payment"] or 0) + (d.get("escrow_monthly") or 0) for d in debts)
     return {
         "today": today.isoformat(),
         "debts": debts,
@@ -1759,6 +1762,61 @@ def debt_payoff(db: Session = Depends(get_db)):
         "total_interest_remaining": round(total_interest, 2),
         "total_monthly_payments": round(total_monthly, 2),
         "count": len(debts),
+        # When every loan is gone, as the Loans page works it out. None when
+        # no loan has terms on file.
+        "debt_free_date": household.get("debt_free_date"),
+        "months_to_debt_free": household.get("months_to_debt_free"),
+        "loans_without_terms": household.get("loans_without_terms", []),
+    }
+
+
+def _apply_loans_page_terms(db: Session, debts: list) -> dict:
+    """Make each loan here agree with the Loans page, and return the
+    household's debt-free date.
+
+    This endpoint used to amortize a mortgage with the servicer's whole
+    monthly payment, escrow included, which paid it off years early, and to
+    give a manual loan no interest rate at all. The Loans page already has
+    the right terms (principal and interest split from escrow, stored rates,
+    per-tranche schedules, the owner's saved overrides), so its answer wins
+    wherever it has one. Credit cards and loans it has no terms for keep the
+    estimate made above.
+    """
+    try:
+        from app.routers.loans import collect_debts, list_loans
+        from app.services import plan_inputs
+        from app.services.debt_plan import summarize
+
+        saved = plan_inputs.load(db, "loans")[0] or {}
+        loans = list_loans(db)["loans"]
+        overrides = plan_inputs.summary_overrides(saved.get("overrides") or {}, loans)
+        planned, excluded = collect_debts(db, overrides)
+        summary = summarize(planned) if planned else None
+    except Exception:  # noqa: BLE001 - the page still works on its own estimate
+        return {}
+    if not summary:
+        return {"loans_without_terms": [e["name"] for e in excluded]}
+    by_id = {loan["id"]: loan for loan in summary["loans"]}
+    for d in debts:
+        loan = by_id.get(("acct-" if d["source"] == "plaid" else "liab-") + str(d["id"]))
+        if not loan or not loan.get("months"):
+            continue
+        escrow = loan.get("escrow") or 0.0
+        d.update({
+            "annual_rate_pct": round(loan["rate"] * 100, 3) if loan.get("rate") else d["annual_rate_pct"],
+            # Principal and interest only; escrow is beside it.
+            "monthly_payment": round(loan["monthly_payment"] - escrow, 2),
+            "escrow_monthly": round(escrow, 2) or None,
+            "months_remaining": loan["months"],
+            "payoff_date": loan["payoff_date"],
+            "total_interest_remaining": loan["interest_remaining"],
+            "negative_amortization": False,
+            "on_loans_page": True,
+        })
+    return {
+        "debt_free_date": summary["totals"]["debt_free_date"],
+        "months_to_debt_free": summary["totals"]["months_to_debt_free"],
+        "loans_without_terms": [e["name"] for e in excluded],
     }
 
 
@@ -2647,9 +2705,9 @@ def get_insights(
     ).distinct().all()
     seen_merchants: set[str] = set()
     for merchant_name, name in prior_rows:
-        norm = normalize_merchant(merchant_name or name or "")
-        if norm:
-            seen_merchants.add(norm.lower())
+        key = same_merchant_key(merchant_name or name)
+        if key:
+            seen_merchants.add(key)
 
     # Get recent txns and find new merchants
     recent_txns = db.query(Transaction).filter(
@@ -2662,7 +2720,7 @@ def get_insights(
     new_merchants: dict[str, list[Transaction]] = defaultdict(list)
     for t in recent_txns:
         norm = normalize_merchant(t.merchant_name or t.name or "")
-        if norm and norm.lower() not in seen_merchants and t.amount > 50:
+        if norm and same_merchant_key(norm) not in seen_merchants and t.amount > 50:
             new_merchants[norm].append(t)
 
     # Cap at 3 new merchant cards
@@ -2693,14 +2751,17 @@ def get_insights(
     ).filter(
         Transaction.amount > 0,
         Transaction.date >= hist_cutoff,
+        # Before the window being judged, as the Weekly Digest does: a charge
+        # is compared with what came before it, not with itself.
+        Transaction.date < cutoff_14d,
         Transaction.is_transfer.is_(False),
     ).all()
 
     merchant_history: dict[str, list[float]] = defaultdict(list)
     for amount, merchant_name, name in hist_rows:
-        norm = normalize_merchant(merchant_name or name or "")
-        if norm:
-            merchant_history[norm.lower()].append(amount)
+        key = same_merchant_key(merchant_name or name)
+        if key:
+            merchant_history[key].append(amount)
 
     # Check recent transactions for unusual amounts
     large_txn_cards: list[InsightCard] = []
@@ -2708,14 +2769,11 @@ def get_insights(
         norm = normalize_merchant(t.merchant_name or t.name or "")
         if not norm:
             continue
-        norm_lower = norm.lower()
-        if norm_lower not in merchant_history or len(merchant_history[norm_lower]) < 3:
-            continue
-        # Median of all historical amounts at this merchant
-        historical = merchant_history[norm_lower]
-        median_amt = sorted(historical)[len(historical) // 2]
-        # Fire if current > 2x median
-        if t.amount > median_amt * 2:
+        # The Weekly Digest's rule: over twice the median, and above nearly
+        # everything paid there before.
+        from app.services.weekly_digest import is_large
+        median_amt = is_large(t.amount, merchant_history.get(same_merchant_key(norm)))
+        if median_amt is not None:
             large_txn_cards.append(InsightCard(
                 type="large_transaction",
                 title=f"Unusually large: {norm}",
@@ -2790,14 +2848,16 @@ def get_insights(
 #       — happy path
 #   200 {narrative: null, source: "disabled", generated_at, from_cache: false}
 #       — feature off
-#   503 — Ollama enabled but unreachable (model not pulled, daemon
-#         down, etc.). Frontend shows a quiet "set up Ollama" hint.
+#   200 {narrative, source: "fallback", reason} — Ollama enabled but not
+#       answering (daemon down, model not pulled), or its text stated a
+#       figure that isn't in the bundle. The narrative is describe()'s fixed
+#       wording over the same figures. Never a 503: an optional local
+#       daemon being off is an ordinary state.
 #
-# Demo mode (fintrack_mode=demo cookie) ALWAYS returns the canned
-# DEMO_NARRATIVE — even if Ollama is enabled and reachable. Two reasons:
-# the demo data is synthetic so an LLM-generated narrative would either
-# be uselessly generic or wrongly specific, and we want the marketing
-# screenshots to be reproducible without depending on any model output.
+# Demo mode ALWAYS returns insights_narrative.describe(), fixed wording
+# around the demo's own figures, even if Ollama is enabled and reachable:
+# it is instant, it works on a machine without Ollama, and it agrees with
+# the tiles next to it.
 #
 # Caching: a single-entry, in-process, date-keyed cache. Once-per-day
 # TTL is the right default for this kind of qualitative summary —
@@ -2840,10 +2900,11 @@ def get_narrative(
     emit the entire text in one delta frame so the frontend code path
     is uniform. Demo never caches; disabled never reaches the LLM.
     """
-    is_demo = request.cookies.get("fintrack_mode") == "demo"
+    is_demo = _is_demo_request(request)
     now_iso = utcnow().isoformat() + "Z"
 
     if is_demo:
+        narrative = describe(build_insights_bundle(db))
         meta = {
             "source": "demo", "model": None,
             "generated_at": now_iso, "from_cache": False,
@@ -2851,10 +2912,10 @@ def get_narrative(
         if stream:
             def _gen():
                 yield _sse_frame({"meta": meta})
-                yield _sse_frame({"delta": DEMO_NARRATIVE})
+                yield _sse_frame({"delta": narrative})
                 yield _sse_frame({"done": True})
             return StreamingResponse(_gen(), media_type="text/event-stream")
-        return {"narrative": DEMO_NARRATIVE, **meta}
+        return {"narrative": narrative, **meta}
 
     if not settings.LLM_ENABLED:
         meta = {
@@ -2878,75 +2939,56 @@ def get_narrative(
         return {**cached, "from_cache": True}
 
     bundle = build_insights_bundle(db)
-    client = OllamaClient(base_url=settings.LLM_URL, model=settings.LLM_MODEL)
 
-    # Cheap pre-flight check so the user sees a clean 503 instead of a
-    # 60-second hang when Ollama isn't running or the requested model
-    # isn't pulled. Skipping this for the model check would let Ollama
-    # silently start downloading multi-GB weights on the first request.
-    if not client.health():
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"Ollama not reachable at {settings.LLM_URL}. "
-                f"Start it with `ollama serve` or set LLM_ENABLED=false."
-            ),
-        )
-    if not client.has_model(settings.LLM_MODEL):
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"Ollama is up but model '{settings.LLM_MODEL}' is not pulled. "
-                f"Run `ollama pull {settings.LLM_MODEL}` and try again."
-            ),
-        )
+    def _reply(result: dict):
+        if stream:
+            def _gen():
+                yield _sse_frame({"meta": {k: v for k, v in result.items() if k != "narrative"}})
+                words = result["narrative"].split(" ")
+                for i in range(0, len(words), 4):
+                    yield _sse_frame({"delta": (" " if i else "") + " ".join(words[i:i + 4])})
+                yield _sse_frame({"done": True})
+            return StreamingResponse(_gen(), media_type="text/event-stream")
+        return result
 
-    user_prompt = build_user_prompt(bundle)
-    meta = {
-        "source": "ollama", "model": settings.LLM_MODEL,
-        "generated_at": now_iso, "from_cache": False,
-    }
+    def _computed(reason: str):
+        # The same figures in fixed wording. Ollama asleep / not started /
+        # model not pulled is an ordinary state for an optional local daemon,
+        # so the card still says something true instead of showing an error.
+        # Not cached: the next load tries the model again.
+        return _reply({"narrative": describe(bundle), "source": "fallback", "reason": reason,
+                       "model": None, "generated_at": now_iso, "from_cache": False})
 
-    if stream:
-        # Build the full text alongside streaming so we can populate
-        # the cache when the stream completes. Subsequent (non-stream)
-        # GETs that same day get the cached value instantly.
-        def event_stream():
-            yield _sse_frame({"meta": meta})
-            chunks = []
-            try:
-                for chunk in client.complete_stream(SYSTEM_PROMPT, user_prompt):
-                    chunks.append(chunk)
-                    yield _sse_frame({"delta": chunk})
-            except LLMUnavailable as e:
-                yield _sse_frame({"error": str(e)})
-                return
-            # Stream completed cleanly — save the full text to cache so
-            # the same calendar day's later non-stream loads are instant.
-            full_text = "".join(chunks).strip()
-            if full_text:
-                _NARRATIVE_CACHE.clear()
-                _NARRATIVE_CACHE[today_key] = {
-                    "narrative": full_text, **meta,
-                }
-            yield _sse_frame({"done": True})
-        return StreamingResponse(event_stream(), media_type="text/event-stream")
+    from app.services import grounding
+    from app.services.llm_ollama import ready_client
+    client = ready_client()
+    if client is None:
+        return _computed("model_unavailable")
 
-    # Non-streaming path — back-compat for any caller still using the
-    # one-shot JSON response.
+    # Write, CHECK, then show. The model's text is generated in full and every
+    # figure in it is compared with the bundle before any of it is sent or
+    # cached; raw tokens are never streamed, because a wrong number that is
+    # already on screen (and then cached for the day) can't be taken back.
     try:
-        text = client.complete(SYSTEM_PROMPT, user_prompt)
-    except LLMUnavailable as e:
-        raise HTTPException(status_code=503, detail=str(e)) from e
+        text = (client.complete(SYSTEM_PROMPT, build_user_prompt(bundle)) or "").strip()
+    except LLMUnavailable:
+        return _computed("model_unavailable")
+    allowed = grounding.all_numbers(json.loads(bundle.as_prompt_json()))
+    ok, why = grounding.check(text, allowed) if text else (False, "empty")
+    if not ok:
+        import logging
+        logging.getLogger(__name__).info("dashboard narrative withheld (ungrounded: %s)", why)
+        return _computed("unverified")
 
-    result = {"narrative": text, **meta}
+    result = {"narrative": text, "source": "ollama", "model": settings.LLM_MODEL,
+              "generated_at": now_iso, "from_cache": False}
 
     # Replace the whole cache (single-entry, date-keyed). This auto-
     # evicts yesterday's entry when today's first request lands —
     # no separate cleanup needed.
     _NARRATIVE_CACHE.clear()
     _NARRATIVE_CACHE[today_key] = result
-    return result
+    return _reply(result)
 
 
 # ─── CSV Export ──────────────────────────────────────────────

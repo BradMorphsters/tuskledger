@@ -13,12 +13,12 @@
  *   no server  the edit is marked unsaved, wins over the server's copy on the
  *              next visit, and is sent then.
  *
- * An unreachable or read-only server is silent on purpose: the page keeps
- * working from its own values and the edit is sent later. A save the server
- * refuses (422, say an age of 400) will never go through by itself, so that
- * one says so, once, until a save works again.
+ * The third value says how the last save went, for <PlanInputsNotice>: null
+ * when there is nothing to say (including 403, a device that may not save),
+ * { kind: 'refused', fields } when the server won't take a value (422, say an
+ * age of 400), { kind: 'waiting' } when it couldn't be reached.
  *
- *   const [value, setValue] = usePlanInputs('tax_rates', {
+ *   const [value, setValue, saveState] = usePlanInputs('tax_rates', {
  *     initial: () => ...,        // from localStorage, or the defaults
  *     persist: v => ...,         // to localStorage
  *     toServer: v => ...,        // optional: the page's shape → the API's
@@ -28,12 +28,33 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getPlanInputs, savePlanInputs } from '../api/client'
-import { useToast } from '../components/Toast'
 import { loadJSON, removeKey, saveJSON } from '../lib/storage'
 
 export const SAVE_DELAY = 800
-const LABELS = { retirement: 'retirement answers', tax_rates: 'tax rates', loans: 'loan what-ifs' }
 export const unsavedKey = (section) => `tuskledger.planInputs.unsaved.${section}`
+
+// Only where the key itself doesn't read as the box's label.
+const FIELD_NAMES = {
+  current_age: 'your age', ordinary: 'ordinary rate', ltcg: 'long-term rate', state: 'state rate',
+  extra: 'extra payment', exclude: 'loans left out', rate: 'loan rate', payment: 'loan payment',
+  one_time_expenses: 'one-time events', pension_pct: '% of salary',
+}
+const ABBREVIATIONS = { ss: 'SS', ss2: 'spouse SS', hsa: 'HSA', ltc: 'LTC', cola: 'COLA', pct: '%' }
+
+/**
+ * The boxes a 422 is about, in words. `detail` is FastAPI's list of
+ * { loc: ['current_age', ...] }; under a loan, the box is the part after its id.
+ */
+export function refusedFields(detail) {
+  if (!Array.isArray(detail)) return []
+  const names = detail.map(({ loc }) => {
+    const parts = (Array.isArray(loc) ? loc : []).filter(p => p !== 'body')
+    const key = parts[0] === 'overrides' ? parts[2] : parts[0]
+    if (typeof key !== 'string') return null
+    return FIELD_NAMES[key] || key.split('_').map(w => ABBREVIATIONS[w] || w).join(' ')
+  })
+  return [...new Set(names.filter(Boolean))]
+}
 
 export function usePlanInputs(section, options) {
   const opts = useRef(options)
@@ -42,10 +63,7 @@ export function usePlanInputs(section, options) {
   const latest = useRef(value)
   const edited = useRef(false)
   const timer = useRef(null)
-  const told = useRef(false)
-  const { toast } = useToast()
-  const say = useRef(toast)
-  say.current = toast
+  const [saveState, setSaveState] = useState(null)
 
   const save = useCallback(async () => {
     timer.current = null
@@ -53,18 +71,10 @@ export function usePlanInputs(section, options) {
     const { toServer = v => v } = opts.current
     try {
       await savePlanInputs(section, toServer(sent))
-      told.current = false
+      setSaveState(null)
     } catch (e) {
-      if (e?.status === 422 && !told.current) {
-        told.current = true
-        say.current({
-          kind: 'error',
-          assistant: false,
-          timeout: 10000,
-          message: `Your ${LABELS[section] ?? 'answers'} weren't saved: a value is out of range. `
-            + 'They stay in this browser until you correct it.',
-        })
-      }
+      if (e?.status === 422) setSaveState({ kind: 'refused', fields: refusedFields(e.detail) })
+      else setSaveState(e?.status === 403 ? null : { kind: 'waiting' })
       // 403 = this device may not save. Its edits last as long as the page
       // does; the laptop's answers are back on the next visit.
       if (e?.status !== 403) return
@@ -105,5 +115,5 @@ export function usePlanInputs(section, options) {
     }
   }, [section, save])
 
-  return [value, edit]
+  return [value, edit, saveState]
 }

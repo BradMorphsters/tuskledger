@@ -8,7 +8,7 @@
  *   2. This phone (ask/intent.ts + ask/local.ts): a small deterministic
  *      parser over the SQLite mirror for the store-aisle questions —
  *      spend by category/merchant/period, balances, net worth, bills,
- *      budget, biggest purchases. Used only when the laptop can't be
+ *      budget, biggest purchases, loans, goals. Used only when the laptop can't be
  *      reached, and every such answer is labelled "answered on this phone".
  *
  * Read-only, insight-only, like the laptop's Ask panel: there is no action
@@ -52,7 +52,14 @@ import Chip from '../components/Chip';
 import MaskedText from '../components/MaskedText';
 import Screen, { SCREEN_HEADER_HEIGHT } from '../components/Screen';
 import { askTusk, AuthError, fetchBriefing, NetworkError } from '../sync/api';
+import { laptopAnswers } from '../sync/connect';
+import { useSyncStore } from '../sync/manager';
 import { layout, makeStyles, radius, space, useTheme } from '../theme';
+
+/** Offline, a question this phone can answer waits this long for the laptop. */
+const OFFLINE_WAIT_MS = 1500;
+
+const CAN_ANSWER = 'spending, balances, net worth, bills, budget, loans, goals, investments and retirement';
 
 const SUGGESTIONS = [
   'How much have I spent this month?',
@@ -152,7 +159,7 @@ export default function AskScreen() {
       }
       greet(
         epoch,
-        "I can't reach your laptop right now, so I'll answer what I can from this phone's copy: spending by category or store, balances, net worth, bills and budget.",
+        "I can't reach your laptop right now, so I'll answer what I can from this phone's copy: " + CAN_ANSWER + '.',
         'system',
       );
     })();
@@ -183,6 +190,8 @@ export default function AskScreen() {
       });
     };
     try {
+      const offline = useSyncStore.getState().status === 'offline';
+      if (intent && offline && !(await laptopAnswers(OFFLINE_WAIT_MS))) throw new NetworkError('Offline');
       const r = await askTusk(question, ticket.history);
       // The laptop found nothing grounded, but the phone's own parser knows this one → use it
       // rather than showing a refusal (the laptop's catalog and the phone's overlap but aren't equal).
@@ -211,7 +220,7 @@ export default function AskScreen() {
       finish({
         origin: 'system',
         text: offline
-          ? "I can't reach your laptop, and that one needs it. Try again on your home Wi-Fi — or ask about spending, balances, net worth, bills or budget, which I can answer here."
+          ? "I can't reach your laptop, and that one needs it. Try again on your home Wi-Fi or with Tailscale on — or ask about " + CAN_ANSWER + ', which I can answer here.'
           : e instanceof Error ? e.message : 'Something went wrong asking your laptop.',
       });
     }
@@ -339,7 +348,7 @@ export default function AskScreen() {
                   <Chip key={s} label={s} small onPress={() => send(s)} />
                 ))}
               </View>
-            ) : null
+            ) : undefined
           }
         />
         <View style={styles.inputRow}>

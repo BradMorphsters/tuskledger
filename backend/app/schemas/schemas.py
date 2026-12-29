@@ -257,6 +257,10 @@ class InvestmentsSummary(BaseModel):
     total_cost_basis: Optional[float] = None        # sum where known (non-cash only)
     total_gain_loss: Optional[float] = None
     total_gain_loss_pct: Optional[float] = None     # total_gain_loss / total_cost_basis * 100
+    # Gain is measured only on holdings with a recorded cost. These say how
+    # much of the invested value that covers, and how much it leaves out.
+    gain_measured_value: Optional[float] = None
+    gain_unmeasured_value: float = 0.0
     allocation: List[HoldingAllocationRow] = []     # asset allocation by type
     top_holdings: List[TopHoldingRow] = []          # top 5 holdings by value
     accounts: List[AccountValueOut]                 # per-account breakdown, sorted by total desc

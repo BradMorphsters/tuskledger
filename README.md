@@ -92,6 +92,8 @@ When you're in demo mode, a **Refresh demo data** button appears in the sidebar.
 
 **Business** tagging for LLCs / side businesses with per-business reports, **CSV export** for tax prep, and a **Schedule C bucketizer** that classifies tagged business transactions into IRS categories (advertising, supplies, COGS, etc.) with capital-vs-expense routing for assets that should hit Form 4562 instead of Schedule C.
 
+**Tax Estimate, What If and Monthly Review.** **Tax Estimate** joins realized gains, business profit, interest and dividends with the wages and withholding you enter into a whole-year federal and state estimate: balance at filing, underpayment-penalty check, and a "what would a move change?" box. **What If** runs loans, goals, cash and investments on one month-by-month timeline, so an extra loan payment or a big purchase shows up in the debt-free date, every goal's date, the cash low point and net worth years out. **Monthly Review** is the month-end close: uncategorized charges, possible double charges, unusually large charges, bills that went up, first-time merchants and over-budget lines in one list to fix or tick off, with the month's totals against your average.
+
 **Tax tools.** **HSA contribution tracker** with payroll-deduction mode and on-pace-to-max recommendation against the IRS limit (self / family + age-55 catch-up). **DCFSA contribution tracker** with the same payroll-aware on-pace metric. **Capital-loss carryover tracker** on Investments. **Schedule C bucketizer** with capital-vs-expense routing under Business. **Trading Tax** page with realized P&L, wash-sale tracking, quarterly pacing, Form 8949 CSV, pre-flight sell modal, and tax-loss harvest finder (above). **Tax Prep Pack** — a single PDF report aggregating HSA, capital loss, Schedule C totals, business mileage, and other year-end inputs into one printable document for your CPA. All driven by data already in the app — no separate tax-prep workflow.
 
 **Importing data outside Plaid.** Two paths for filling history Plaid doesn't have: **CSV import** with drag-and-drop, format auto-detection (LMCU, Chase activity, generic 4-column), reusable per-account; and **Plaid backfill** which calls `/transactions/get` for an explicit date range when the cursor has already advanced past a window you care about. Both dedupe against existing transactions so they're safe to re-run.
@@ -364,6 +366,9 @@ npm run build
 ls backend/backups/                          # see what dailies you have
 cp backend/tuskledger.db backend/tuskledger.db.broken   # keep the bad one for forensics
 cp backend/backups/tuskledger-2026-04-25.db backend/tuskledger.db
+# The same day's planning answers and pay-schedule corrections, if you had any
+cp backend/backups/tuskledger-2026-04-25.plan-inputs.json backend/var/plan_inputs/tuskledger.json
+cp backend/backups/tuskledger-2026-04-25.pay-schedule.json backend/var/pay_schedules/tuskledger.json
 ./start.sh
 
 # Wipe everything and start fresh (DESTRUCTIVE — deletes all your data)
@@ -371,7 +376,7 @@ rm backend/tuskledger.db backend/.encryption_key
 ./start.sh
 ```
 
-Backups happen automatically: every backend boot writes today's snapshot of `tuskledger.db` to `backend/backups/tuskledger-YYYY-MM-DD.db` using SQLite's online-backup API (no risk of capturing a torn page mid-WAL-checkpoint), and prunes anything older than the most recent 14 dailies. Idempotent within a day, so restarts during dev don't pile up duplicates.
+Backups happen automatically: every backend boot writes today's snapshot of `tuskledger.db` to `backend/backups/tuskledger-YYYY-MM-DD.db` using SQLite's online-backup API (no risk of capturing a torn page mid-WAL-checkpoint), and prunes anything older than the most recent 14 dailies. The saved answers from the Retirement, Trading Tax, Loans, Tax Estimate, What If and Monthly Review pages, and your pay-schedule corrections, are copied beside it as `.plan-inputs.json` and `.pay-schedule.json`. Idempotent within a day, so restarts during dev don't pile up duplicates.
 
 ---
 

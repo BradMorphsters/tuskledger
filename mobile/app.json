@@ -2,42 +2,40 @@
   "expo": {
     "name": "Tusk Ledger",
     "slug": "tuskledger-mobile",
-    "version": "0.3.0",
+    "version": "0.6.1",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "scheme": "tuskledger",
-    "newArchEnabled": true,
     "icon": "./assets/icon.png",
-    "splash": {
-      "image": "./assets/splash.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#0e0f12"
-    },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "ios": {
       "bundleIdentifier": "com.tuskledger.mobile",
       "supportsTablet": true,
-      "buildNumber": "5",
+      "buildNumber": "10",
       "appleTeamId": "MB9R3Y3KSW",
       "infoPlist": {
         "NSCameraUsageDescription": "Tusk Ledger uses the camera to scan the pairing QR code shown on your laptop.",
         "NSFaceIDUsageDescription": "Tusk Ledger uses Face ID to unlock the app and keep your finances private.",
-        "NSLocalNetworkUsageDescription": "Tusk Ledger connects to your laptop on the same Wi-Fi to fetch your finances. Your data stays on your home network.",
+        "NSLocalNetworkUsageDescription": "Tusk Ledger connects to your laptop on the same Wi-Fi to fetch your finances. Your data stays on your own devices.",
         "NSBonjourServices": [
           "_tuskledger._tcp"
         ],
         "NSAppTransportSecurity": {
-          "NSAllowsLocalNetworking": true
+          "NSAllowsLocalNetworking": true,
+          "NSExceptionDomains": {
+            "100.64.0.0/10": {
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            }
+          }
         },
         "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
       "package": "com.tuskledger.mobile",
-      "versionCode": 2,
-      "edgeToEdgeEnabled": true,
+      "versionCode": 3,
       "predictiveBackGestureEnabled": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -50,6 +48,14 @@
     },
     "plugins": [
       [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 112,
+          "backgroundColor": "#123f37"
+        }
+      ],
+      [
         "expo-camera",
         {
           "cameraPermission": "Tusk Ledger uses the camera to scan the pairing QR code shown on your laptop."
@@ -58,7 +64,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Tusk Ledger uses the microphone when you speak a question. Your laptop turns it into text; nothing leaves your home network."
+          "microphonePermission": "Tusk Ledger uses the microphone when you speak a question. Your laptop turns it into text; it goes nowhere else."
         }
       ],
       "expo-background-task",

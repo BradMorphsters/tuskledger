@@ -62,7 +62,7 @@ def test_route_asset_questions_dont_become_transactions():
     assert ret.route("largest account") == "largest_assets"
     assert ret.route("my net worth") == "net_worth"
     # bare superlative is resolved by conversation context
-    assert ret.route("what is the single largest?", context="your net worth is about $851,274") == "largest_assets"
+    assert ret.route("what is the single largest?", context="your net worth is about $512,346") == "largest_assets"
     assert ret.route("what is the single largest?", context="most expensive purchase was $412 at Costco") == "largest_transactions"
     assert ret.route("what is the single largest?") is None   # no object, no context → don't guess
 
@@ -186,7 +186,7 @@ def test_empty_window_is_honest(factory):
 # ── grounding gate ───────────────────────────────────────────────────────
 def test_grounding_blocks_fabricated_figure():
     ok, bad = ret.grounding_ok("The biggest purchase was $1,737.00.", allowed=[1200.0, 900.0])
-    assert ok is False and bad == 1737.0
+    assert ok is False and bad == "1737"
 
 
 def test_grounding_allows_grounded_and_small_ints():
@@ -196,7 +196,7 @@ def test_grounding_allows_grounded_and_small_ints():
 
 
 def test_grounding_tolerates_rounding():
-    ok, _ = ret.grounding_ok("about $851,274", allowed=[851273.51])
+    ok, _ = ret.grounding_ok("about $512,346", allowed=[512345.51])
     assert ok is True
 
 

@@ -30,6 +30,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import BrandLogo from '../components/BrandLogo';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { fetchManifest, pairClaim, probeHost } from '../sync/api';
 import { syncNow } from '../sync/manager';
@@ -82,11 +83,9 @@ function BrandMark() {
   const styles = useStyles();
   return (
     <View style={styles.brand}>
-      <View style={styles.brandBadge}>
-        <Text style={styles.brandEmoji}>🐘</Text>
-      </View>
+      <BrandLogo size={88} />
       <Text style={styles.wordmark} maxFontSizeMultiplier={maxDisplayFontScale}>
-        Tusk <Text style={{ color: colors.accent }}>Ledger</Text>
+        Tusk <Text style={{ color: colors.income }}>Ledger</Text>
       </Text>
       <Text style={[type.small, { marginTop: space(1) }]}>
         Your finances, glanceable from the couch.
@@ -121,7 +120,7 @@ export default function PairingScreen({ onPaired }: Props) {
       const reachable = await probeHost(baseUrl);
       if (!reachable) {
         throw new Error(
-          `No Tusk Ledger at ${baseUrl}. Is the laptop on, and on the same Wi-Fi?`,
+          `No Tusk Ledger at ${baseUrl}. Is the laptop on, and on the same Wi-Fi or Tailscale?`,
         );
       }
       const claim = await pairClaim(baseUrl, code, deviceLabel());
@@ -133,16 +132,10 @@ export default function PairingScreen({ onPaired }: Props) {
         hostId: '',
         hostname: '',
       });
-      // Fetch the manifest to get the real hostId and hostname so
-      // Bonjour rediscovery (which short-circuits on falsy hostId)
-      // can find the laptop again after a Wi-Fi change.
+      // The manifest fills in the real hostId, hostname and Tailscale
+      // address, so we can find the laptop again from another network.
       try {
-        const manifest = await fetchManifest();
-        await savePairedHost({
-          baseUrl,
-          hostId: manifest.host_id,
-          hostname: manifest.hostname,
-        });
+        await fetchManifest();
       } catch {
         // Non-fatal — pairing still works, rediscovery just won't
         // have a hostId until the next successful manifest fetch.
@@ -382,19 +375,8 @@ const useStyles = makeStyles(({ colors, type }) => ({
   padBig: { padding: space(6), paddingTop: space(10) },
   muted: { color: colors.textMuted },
   brand: { alignItems: 'center' },
-  brandBadge: {
-    width: 72,
-    height: 72,
-    borderRadius: 22,
-    backgroundColor: colors.accentBg,
-    borderWidth: 1,
-    borderColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: space(3),
-  },
-  brandEmoji: { fontSize: 34 },
   wordmark: {
+    marginTop: space(3),
     fontSize: 26,
     fontWeight: '800',
     letterSpacing: -0.4,

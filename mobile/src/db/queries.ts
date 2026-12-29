@@ -837,6 +837,7 @@ export async function investmentsRollup(): Promise<InvestmentsRollup> {
     total_value: number | null;
     cash_value: number | null;
     total_cost_basis: number | null;
+    measured_value: number | null;
     positions: number;
   }>(
     // total_cost_basis EXCLUDES cash holdings — cash has no real basis
@@ -854,6 +855,10 @@ export async function investmentsRollup(): Promise<InvestmentsRollup> {
         SUM(CASE WHEN s.is_cash_equivalent = 1
             THEN 0
             ELSE COALESCE(h.cost_basis, 0) END) AS total_cost_basis,
+        SUM(CASE WHEN s.is_cash_equivalent = 1 OR COALESCE(h.cost_basis, 0) <= 0
+            THEN 0
+            ELSE COALESCE(h.institution_value,
+                h.quantity * COALESCE(h.institution_price, s.close_price), 0) END) AS measured_value,
         COUNT(*) AS positions
      FROM holdings h
      LEFT JOIN securities s USING (plaid_security_id)
@@ -882,12 +887,10 @@ export async function investmentsRollup(): Promise<InvestmentsRollup> {
   return {
     total_value,
     total_cost_basis,
-    // Gain math uses `total_invested - cost_basis`, matching the laptop.
-    // Note this can look "inflated" relative to a strict per-position
-    // accounting, because manual accounts contribute to total_invested
-    // but not to cost_basis (the plan reports a balance only). That's
-    // by design — same number the laptop shows.
-    total_gain: total_cost_basis > 0 ? total_invested - total_cost_basis : 0,
+    // Gain is measured only on holdings with a recorded cost, matching the
+    // laptop: a holding or manual account with no cost on file used to
+    // count its whole value as gain.
+    total_gain: total_cost_basis > 0 ? (holdings?.measured_value ?? 0) - total_cost_basis : 0,
     cash_value,
     positions: holdings?.positions ?? 0,
   };

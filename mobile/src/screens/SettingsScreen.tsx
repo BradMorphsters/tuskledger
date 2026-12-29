@@ -31,18 +31,20 @@ import { changeLock, GRACE_OPTIONS, lockUnavailableReason, usePrivacyStore } fro
 import { useAppStore } from '../state/appStore';
 import { useThemeStore } from '../state/themeStore';
 import { fetchManifest } from '../sync/api';
+import { findLaptop, forgetMiss, laptopAnswers } from '../sync/connect';
 import { syncNow, useSyncStore } from '../sync/manager';
 import {
   clearAllPairing,
+  clearCursor,
   loadCursor,
   loadDemoMode,
   loadPairedHost,
-  savePairedHost,
   setDemoMode,
 } from '../sync/storage';
 import type { PairedHost } from '../sync/types';
 import { clearSnapshot, publishSnapshot } from '../widget/snapshot';
 import { clearInsights } from '../insights/store';
+import { wantFreshDocs } from '../docs/store';
 import { clearFlags, flushFlags, useFlagsStore } from '../ask/flags';
 import { alertsEnabled, clearAlertLedger, setAlertsEnabled } from '../alerts/scheduler';
 import { notificationsAvailable, permissionStatus, requestPermission } from '../alerts/notify';
@@ -77,6 +79,7 @@ export default function SettingsScreen({ onUnpaired }: Props) {
   const themePreference = useThemeStore((s) => s.preference);
   const setThemePreference = useThemeStore((s) => s.setPreference);
   const [host, setHost] = useState<PairedHost | null>(null);
+  const [address, setAddress] = useState<string | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [hostnameLive, setHostnameLive] = useState<string | null>(null);
   const [demoMode, setDemoModeLocal] = useState<boolean>(false);
@@ -153,14 +156,12 @@ export default function SettingsScreen({ onUnpaired }: Props) {
         // it — assume available so the toggle isn't hidden against an
         // older laptop that does support demo mode.
         setDemoAvailable(m.demo_available !== false);
-        // Backfill the manifest fields into the stored host record
-        // (the pair flow stores them empty because pair/claim doesn't
-        // return them).
-        if (h && (!h.hostId || !h.hostname)) {
-          const updated = { ...h, hostId: m.host_id, hostname: m.hostname };
-          await savePairedHost(updated);
-          if (!cancelled) setHost(updated);
-        }
+        // fetchManifest saved what it learned (the Tailscale address).
+        const known = await loadPairedHost();
+        const using = known && (await findLaptop(known));
+        if (cancelled) return;
+        setHost(known);
+        setAddress(using);
       } catch {
         // Manifest is best-effort — Settings should still render.
       }
@@ -170,17 +171,26 @@ export default function SettingsScreen({ onUnpaired }: Props) {
     };
   }, []);
 
+  /** Without the laptop there is nothing to put in its place, so keep it. */
+  async function canReplaceCopy(): Promise<boolean> {
+    forgetMiss();
+    if (await laptopAnswers()) return true;
+    Alert.alert("Can't reach your laptop", 'Nothing was changed. The copy on this phone is still here. Try again when the laptop can be reached.');
+    return false;
+  }
+
   async function handleResync() {
     Alert.alert(
       'Resync from scratch?',
-      "Wipes the local copy and pulls fresh from your laptop. Doesn't change anything on the laptop.",
+      "Replaces the copy on this phone with a fresh one from your laptop. Doesn't change anything on the laptop.",
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Resync',
           style: 'destructive',
           onPress: async () => {
-            await resetMirror();
+            if (!(await canReplaceCopy())) return;
+            wantFreshDocs();
             await syncNow(true);
           },
         },
@@ -200,12 +210,15 @@ export default function SettingsScreen({ onUnpaired }: Props) {
         {
           text: turningOn ? 'Use demo data' : 'Use real data',
           onPress: async () => {
+            if (!(await canReplaceCopy())) return;
             await setDemoMode(turningOn);
             setDemoModeLocal(turningOn);
             // Keep the app store in step so SyncBadge flips its DEMO
             // pill immediately instead of polling SecureStore.
             setDemoModeGlobal(turningOn);
             await resetMirror();
+            await clearInsights();
+            await clearCursor();
             await syncNow(true);
           },
         },
@@ -243,8 +256,9 @@ export default function SettingsScreen({ onUnpaired }: Props) {
       {/* ── Connection ──────────────────────────────────────────── */}
       <SectionHeader label="Connection" topGap={false} />
       <Card padded={false}>
-        <Row label="Laptop" value={host?.baseUrl ?? '—'} first />
+        <Row label="Laptop" value={address ?? host?.baseUrl ?? '—'} first />
         <Row label="Name" value={hostnameLive ?? host?.hostname ?? '—'} />
+        <Row label="Away from home" value={host?.remoteUrl ? 'Through Tailscale' : 'Not set up'} />
         <Row
           label="Status"
           value={prettyStatus(status)}
@@ -267,6 +281,10 @@ export default function SettingsScreen({ onUnpaired }: Props) {
         <Row label="Sync now" onPress={() => syncNow()} link />
         <Row label="Resync from scratch" onPress={handleResync} danger />
       </Card>
+      <Text style={styles.helpNote}>
+        Without the laptop, every screen keeps working from the copy on this phone, and Ask answers the
+        common questions. New transactions, speaking to Ask and its harder questions need the laptop.
+      </Text>
 
       {/* ── Appearance ──────────────────────────────────────────── */}
       <SectionHeader label="Appearance" />
@@ -361,7 +379,7 @@ export default function SettingsScreen({ onUnpaired }: Props) {
           ? 'Not available in this build.'
           : alertsDenied
             ? 'Notifications are blocked in iOS Settings for Tusk Ledger.'
-            : 'Bills due tomorrow, budgets past 80% or 100%, spending above your usual pace, unusually large charges, possible price hikes, and the Sunday week-in-review. Decided on this phone after each sync, including the ones iOS allows in the background on your home Wi-Fi. Nothing is sent to a server.'}
+            : 'Bills due tomorrow, budgets past 80% or 100%, spending above your usual pace, unusually large charges, possible price hikes, and the Sunday week-in-review. Decided on this phone after each sync, including the ones iOS allows in the background. Nothing is sent to a server.'}
       </Text>
 
       {/* ── Ask Tusk review log ─────────────────────────────────── */}
@@ -553,7 +571,7 @@ function prettyStatus(s: string): string {
   switch (s) {
     case 'idle': return 'Up to date';
     case 'syncing': return 'Syncing now…';
-    case 'offline': return 'Offline (Wi-Fi / laptop unreachable)';
+    case 'offline': return 'Offline (laptop unreachable)';
     case 'error': return 'Error — see message below';
     case 'unauthed': return 'Token revoked — re-pair';
     case 'unpaired': return 'Not paired';

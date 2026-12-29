@@ -229,8 +229,8 @@ def test_totals_excludes_transfers_by_default(client, db, factory):
     """Income/spending must exclude is_transfer rows so account-to-account
     moves don't double-count.
 
-    Without this, a $1,000 CC autopay (Family Checking → Apple Card)
-    appears as $1,000 spending on Family Checking AND $1,000 income on
+    Without this, a $1,000 CC autopay (Joint Checking → Apple Card)
+    appears as $1,000 spending on Joint Checking AND $1,000 income on
     Apple Card, inflating both totals symmetrically. Real-world result
     on production data: ~$222K on each side, almost equal — clearly wrong.
     """

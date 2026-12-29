@@ -6,6 +6,7 @@ the cursor-based delta sync, and the complete-set contracts for budgets
 (schema v3) and upcoming_bills (schema v4).
 """
 import datetime
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -90,6 +91,47 @@ def test_manifest_reports_schema_version_6(client):
     r = client.get("/api/mobile/manifest", headers=_hdr(token))
     assert r.status_code == 200
     assert r.json()["schema_version"] == 6
+
+
+def test_hello_names_the_laptop_without_a_token(client):
+    hello = client.get("/api/mobile/hello")
+    assert hello.status_code == 200
+    manifest = client.get("/api/mobile/manifest", headers=_hdr(_pair(client))).json()
+    assert hello.json() == {"host_id": manifest["host_id"]}
+
+
+@pytest.mark.parametrize("via_tailscale, default_route, expected", [
+    ("100.101.102.103", "192.168.1.10", "http://100.101.102.103:8000"),
+    ("192.168.1.10", "192.168.1.10", None),  # Tailscale off
+    ("100.70.1.2", "100.70.1.2", None),      # a carrier's own use of the range
+    (None, "192.168.1.10", None),            # no route at all
+])
+def test_manifest_reports_the_tailscale_address(
+    client, monkeypatch, via_tailscale, default_route, expected
+):
+    from app.routers import mobile
+
+    class FakeSocket:
+        def __init__(self, *_):
+            pass
+
+        def connect(self, addr):
+            self.ip = via_tailscale if addr[0] == "100.100.100.100" else default_route
+            if self.ip is None:
+                raise OSError("no route")
+
+        def getsockname(self):
+            return (self.ip, 5000)
+
+        def close(self):
+            pass
+
+    token = _pair(client)
+    monkeypatch.delenv("TUSKLEDGER_PORT", raising=False)
+    monkeypatch.setattr(mobile, "socket", SimpleNamespace(
+        socket=FakeSocket, AF_INET=0, SOCK_DGRAM=0, gethostname=lambda: "laptop"))
+    r = client.get("/api/mobile/manifest", headers=_hdr(token))
+    assert r.json()["remote_url"] == expected
 
 
 def test_revoked_device_gets_401(client):

@@ -387,15 +387,17 @@ export default function NetWorth() {
                 // whole year of progress between them earned no marker.
                 const thresholds = [50000, 100000, 250000, 500000, 750000, 1000000, 1500000, 2000000, 5000000, 10000000]
                 const milestones = []
-                let prev = history[0]?.net_worth ?? 0
+                // Compare with the highest point so far, not the day before, so
+                // hovering around a threshold marks it once.
+                let peak = history[0]?.net_worth ?? 0
                 for (let i = 1; i < history.length; i++) {
                   const cur = history[i].net_worth
                   for (const t of thresholds) {
-                    if (prev < t && cur >= t) {
+                    if (peak < t && cur >= t) {
                       milestones.push({ date: history[i].date, value: cur, threshold: t })
                     }
                   }
-                  prev = cur
+                  peak = Math.max(peak, cur)
                 }
                 return milestones.map((m, i) => (
                   <ReferenceDot key={`ms-${i}`}
@@ -929,7 +931,12 @@ function DebtCard({ debt, longest }) {
             Monthly payment
           </div>
           <div style={{ fontWeight: 600 }}>
-            {debt.monthly_payment ? formatCurrency(debt.monthly_payment) : '—'}
+            {debt.monthly_payment ? formatCurrency(debt.monthly_payment + (debt.escrow_monthly || 0)) : '—'}
+            {debt.monthly_payment && debt.escrow_monthly ? (
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                incl. {formatCurrency(debt.escrow_monthly)} escrow
+              </div>
+            ) : null}
           </div>
         </div>
         <div>

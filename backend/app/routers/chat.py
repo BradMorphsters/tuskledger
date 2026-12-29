@@ -31,17 +31,17 @@ Streaming protocol (when ?stream=true):
   text in a single `delta` frame so the frontend code path is uniform.
 
 Non-streaming response shapes (default):
-  200 {answer, source: "ollama"|"demo", model, generated_at, bundle}
-  200 {answer: null, source: "disabled", ...}      — LLM_ENABLED=false
+  200 {answer, source: "ollama", model, generated_at, bundle}
+  200 {answer: null, source: "disabled"|"demo", ...} — LLM_ENABLED=false, or demo mode
   503                                               — Ollama unreachable
 
-Demo mode (fintrack_mode=demo cookie) returns a canned per-prompt/
-per-horizon string from chat_prompts.DEMO_ANSWERS so the panel works
-on a machine without Ollama installed (matching the AI Insights card).
+Demo mode answers like "disabled" (the panel words the bundle itself), so
+it works without Ollama and the numbers match the rest of the demo.
 """
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from typing import Optional
 
@@ -51,19 +51,21 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.database import get_db
+from app.database import _is_demo_request, get_db
 from app.services.chat_prompts import (
     CHAT_SYSTEM_PROMPT,
     build_bundle,
     build_user_prompt,
-    demo_answer,
     get_catalog,
     known_horizon_ids,
     known_prompt_ids,
 )
-from app.services.llm_ollama import LLMUnavailable, OllamaClient
+from app.services import grounding, llm_ollama
+from app.services.llm_ollama import LLMUnavailable
 from app.utils import utcnow
 
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -72,19 +74,6 @@ def _sse(payload: dict) -> str:
     """Serialize one SSE frame. Single source of truth for the wire format
     so the frontend parser only needs to handle one shape."""
     return f"data: {json.dumps(payload)}\n\n"
-
-
-def _streaming_canned_response(text: str, meta: dict):
-    """Stream a canned (demo / disabled-mode) string to keep the frontend
-    code path uniform between modes. The frontend doesn't need to special-
-    case demo mode — it just sees `meta` then a single `delta` then `done`,
-    same as a real LLM stream that produced one chunk."""
-    def _gen():
-        yield _sse({"meta": meta})
-        if text:
-            yield _sse({"delta": text})
-        yield _sse({"done": True})
-    return StreamingResponse(_gen(), media_type="text/event-stream")
 
 
 # ─── Request / response shapes ─────────────────────────────────────────
@@ -137,15 +126,14 @@ def get_answer(
 
     Order of operations is shared between modes:
       1. Validate prompt_id + horizon against the registry.
-      2. Demo mode → canned answer (no Ollama call).
-      3. Build the structured bundle from the DB (the no-hallucination
+      2. Build the structured bundle from the DB (the no-hallucination
          invariant lives here — every dollar in the response comes
          from this).
-      4. LLM disabled → return bundle with source="disabled" so the
+      3. Demo mode or LLM disabled → return the bundle alone so the
          frontend templated fallback can render the raw numbers.
-      5. Ollama pre-flight (fast 503 instead of 60s hang on first
+      4. Ollama pre-flight (fast 503 instead of 60s hang on first
          request).
-      6. Call the model. Streaming or block depending on the mode.
+      5. Call the model. Streaming or block depending on the mode.
     """
     # Step 1: validate the request against the registry.
     if body.prompt_id not in known_prompt_ids():
@@ -164,31 +152,18 @@ def get_answer(
         )
 
     now_iso = utcnow().isoformat() + "Z"
-    is_demo = request.cookies.get("fintrack_mode") == "demo"
+    is_demo = _is_demo_request(request)
 
-    # Step 2: demo short-circuit. Return the canned string regardless of
-    # whether Ollama is up — same rationale as AI Insights demo mode.
-    if is_demo:
-        canned = demo_answer(body.prompt_id, body.horizon) or \
-            "(no demo answer configured for this question)"
-        meta = {
-            "source": "demo", "model": None,
-            "generated_at": now_iso, "bundle": None,
-        }
-        if stream:
-            return _streaming_canned_response(canned, meta)
-        return {"answer": canned, **meta}
-
-    # Step 3: build the JSON bundle (this is the part with the actual
+    # Step 2: build the JSON bundle (this is the part with the actual
     # numbers — every dollar figure in the response originates here).
     bundle = build_bundle(db, body.prompt_id, body.horizon)
 
-    # Step 4: LLM disabled → return bundle without prose. The frontend
+    # Step 3: demo mode, or LLM disabled → return bundle without prose. The frontend
     # falls back to a templated one-liner derived from `bundle` so the
     # user still sees the number even without Ollama installed.
-    if not settings.LLM_ENABLED:
+    if is_demo or not settings.LLM_ENABLED:
         meta = {
-            "source": "disabled", "model": None,
+            "source": "demo" if is_demo else "disabled", "model": None,
             "generated_at": now_iso, "bundle": bundle,
         }
         if stream:
@@ -201,62 +176,50 @@ def get_answer(
             return StreamingResponse(_gen(), media_type="text/event-stream")
         return {"answer": None, **meta}
 
-    # Step 5: Ollama pre-flight checks. Same logic as the narrative
-    # endpoint — fast 503 with actionable detail beats a hang.
-    client = OllamaClient(base_url=settings.LLM_URL, model=settings.LLM_MODEL)
-    if not client.health():
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"Ollama not reachable at {settings.LLM_URL}. "
-                f"Start it with `ollama serve` or set LLM_ENABLED=false."
-            ),
-        )
-    if not client.has_model(settings.LLM_MODEL):
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"Ollama is up but model '{settings.LLM_MODEL}' is not pulled. "
-                f"Run `ollama pull {settings.LLM_MODEL}` and try again."
-            ),
-        )
+    # Step 4: is the local model able to answer right now? Ollama being
+    # asleep, not started, or missing the model is an ordinary state for an
+    # optional local daemon, so it gets the same computed one-liner as "LLM
+    # disabled" rather than an error page.
+    def _computed(reason: str):
+        meta = {"source": "fallback", "reason": reason, "model": None,
+                "generated_at": now_iso, "bundle": bundle}
+        if stream:
+            def _gen():
+                yield _sse({"meta": meta})
+                yield _sse({"done": True})
+            return StreamingResponse(_gen(), media_type="text/event-stream")
+        return {"answer": None, **meta}
+
+    client = llm_ollama.ready_client()
+    if client is None:
+        return _computed("model_unavailable")
 
     user_prompt = build_user_prompt(body.prompt_id, body.horizon, bundle)
+
+    # Step 5: write, CHECK, then show. The model's text is generated in full
+    # and every figure in it is compared with the bundle before a single word
+    # is sent; raw tokens are never streamed, because a wrong number that has
+    # already been rendered can't be taken back. If the check fails the panel
+    # shows the computed one-liner instead.
+    try:
+        text = (client.complete(CHAT_SYSTEM_PROMPT, user_prompt) or "").strip()
+    except LLMUnavailable:
+        return _computed("model_unavailable")
+    ok, why = grounding.check(text, grounding.all_numbers(bundle)) if text else (False, "empty")
+    if not ok:
+        _log.info("chat answer for %s withheld (ungrounded: %s)", body.prompt_id, why)
+        return _computed("unverified")
+
     meta = {
         "source": "ollama", "model": settings.LLM_MODEL,
         "generated_at": now_iso, "bundle": bundle,
     }
-
-    # Step 6a: streaming path. Frontend renders tokens as they arrive.
     if stream:
         def event_stream():
-            # Frame 1: metadata. The frontend uses this to populate the
-            # raw-numbers disclosure and the "local · llama3.1:8b" tag
-            # before any prose has arrived, so the panel doesn't reflow
-            # when the first token lands.
             yield _sse({"meta": meta})
-            try:
-                for chunk in client.complete_stream(CHAT_SYSTEM_PROMPT, user_prompt):
-                    yield _sse({"delta": chunk})
-            except LLMUnavailable as e:
-                # Mid-stream failures emit an error frame rather than
-                # raising — the frontend has already started rendering
-                # the panel and a thrown exception would orphan the UI.
-                yield _sse({"error": str(e)})
-                return
+            words = text.split(" ")
+            for i in range(0, len(words), 3):
+                yield _sse({"delta": (" " if i else "") + " ".join(words[i:i + 3])})
             yield _sse({"done": True})
         return StreamingResponse(event_stream(), media_type="text/event-stream")
-
-    # Step 6b: non-streaming path (back-compat / server-side consumers).
-    try:
-        text = client.complete(CHAT_SYSTEM_PROMPT, user_prompt)
-    except LLMUnavailable as e:
-        raise HTTPException(status_code=503, detail=str(e)) from e
-
-    return {
-        "answer": text,
-        "source": "ollama",
-        "model": settings.LLM_MODEL,
-        "generated_at": now_iso,
-        "bundle": bundle,
-    }
+    return {"answer": text, **meta}

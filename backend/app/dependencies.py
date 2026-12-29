@@ -36,10 +36,19 @@ def require_real_auth(request: Request) -> int:
     For routes whose state isn't in the database, so the demo cookie doesn't
     redirect them to synthetic data. Agent trading is the one that matters:
     its proposals and Robinhood connection are the real ones in either mode.
+    So on the owner's own install a demo request is refused outright, even
+    when login is off: the demo gets shown to other people, and Approve there
+    would place a real order. The public demo has no real ones to protect.
     """
-    if settings.DEMO_LOCKED or bypass_applies(request):
+    if settings.DEMO_LOCKED:
         return 0
-    return _require_session(request)
+    user_id = 0 if bypass_applies(request) else _require_session(request)
+    if _is_demo_request(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Agent Trading works on your real account, so it is off in demo mode.",
+        )
+    return user_id
 
 
 def _require_session(request: Request) -> int:

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import date
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func
 from starlette.middleware.sessions import SessionMiddleware
 from apscheduler.schedulers.background import BackgroundScheduler
 import logging
@@ -43,6 +45,9 @@ from app.routers import (
     income,
     loans,
     plan_inputs,
+    tax_estimate,
+    household_plan,
+    monthly_review,
     chat,
     view,
     mobile,
@@ -202,11 +207,12 @@ scheduler = BackgroundScheduler()
 def _ensure_demo_db_seeded() -> None:
     """Make sure the demo DB exists AND has the current schema.
 
-    Two cases handled:
+    Three cases handled:
       1. File doesn't exist → create + seed.
       2. File exists but is missing columns/tables we now expect (because
          a migration added them after this demo file was first created)
          → drop + recreate + re-seed.
+      3. The data ends more than a week ago → same.
 
     Case (2) is what makes 'restart the backend' a self-healing workflow
     after schema changes. Without it, an old demo file from before a
@@ -253,6 +259,25 @@ def _ensure_demo_db_seeded() -> None:
             needs_seed = True
 
     if not needs_seed:
+        # Left alone, the demo's "this month" goes empty. A week is recent
+        # enough to keep whatever someone changed while trying it out.
+        from app.models import NetWorthSnapshot
+        with DemoSessionLocal() as db:
+            newest = db.query(func.max(NetWorthSnapshot.date)).scalar()
+        if newest is None or (date.today() - newest).days > 7:
+            needs_seed = True
+            print(f"\n[demo] data ends {newest} — generating it again up to today.", flush=True)
+
+    if not needs_seed:
+        # Demo data seeded before a page existed has none of that page's
+        # made-up answers, and stays that way for up to a week. Fill in what
+        # is missing; anything a visitor typed is left alone.
+        try:
+            from app.scripts.seed_demo import seed_tax_estimate_answers
+            with DemoSessionLocal() as db:
+                seed_tax_estimate_answers(db)
+        except Exception as e:  # noqa: BLE001 - a missing demo answer must not stop startup
+            print(f"\n[demo] couldn't add the Tax Estimate sample answers ({e!r}).", flush=True)
         return
 
     # Drop + recreate so columns added by recent migrations get applied,
@@ -600,6 +625,11 @@ app.include_router(goals.router, dependencies=protected)
 app.include_router(csv_import.router, dependencies=protected)
 app.include_router(loans.router, dependencies=protected)
 app.include_router(plan_inputs.router, dependencies=protected)
+# Whole-year tax estimate, the connected what-if plan and the month-end
+# review. All three only read; their answers are saved through plan_inputs.
+app.include_router(tax_estimate.router, dependencies=protected)
+app.include_router(household_plan.router, dependencies=protected)
+app.include_router(monthly_review.router, dependencies=protected)
 # Long-term-hold research layer: PII-free scored universe joined onto live
 # holdings at query time. Same protection as the data routers since the
 # position-join reads holdings + account tax buckets. The research *file*

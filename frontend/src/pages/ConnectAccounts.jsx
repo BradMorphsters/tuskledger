@@ -7,6 +7,7 @@ import BackfillPanel from '../components/BackfillPanel'
 import CSVImportPanel from '../components/CSVImportPanel'
 import IntegrationsCard from '../components/IntegrationsCard'
 import RobinhoodAgentCard from '../components/RobinhoodAgentCard'
+import { isDemoMode } from '../lib/demoMode'
 import { useToast } from '../components/Toast'
 import {
   getLinkToken, getUpdateLinkToken, exchangeToken, getPlaidItems, triggerSync,
@@ -111,7 +112,7 @@ export default function ConnectAccounts() {
       <IntegrationsCard />
 
       {/* Robinhood agentic-trading: connect Tusk Ledger as the bound agent (read-only first) */}
-      <RobinhoodAgentCard />
+      {!isDemoMode() && <RobinhoodAgentCard />}
 
       {/* Connect button */}
       <div className="card" style={{ marginBottom: 24, textAlign: 'center', padding: 40 }}>

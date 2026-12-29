@@ -20,6 +20,7 @@ can show the receipts. Read-only by construction — only SELECTs, never a write
 """
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date, timedelta
 from typing import Optional
@@ -28,6 +29,8 @@ from sqlalchemy import func
 
 from app.config import settings
 from app.models.transaction import Transaction
+
+_log = logging.getLogger(__name__)
 
 
 # ── formatting ───────────────────────────────────────────────────────────
@@ -64,7 +67,7 @@ def _in(label: str) -> str:
     """'in the last 30 days' but 'this month' / 'last month' / 'today' — calendar labels already read as
     adverbs, so prefixing 'in' produces 'in this month'."""
     lbl = (label or "").strip()
-    if re.match(r"^(this|last|today|yesterday|so far|since)", lbl):
+    if re.match(r"^(this|last|today|yesterday|so far|since|in |on )", lbl):
         return lbl
     return f"in {lbl}"
 
@@ -88,6 +91,26 @@ def _month_index(word: str) -> int:
             return i
     return 1
 
+_NUMWORD = {"a": 1, "an": 1, "one": 1, "two": 2, "couple": 2, "a couple": 2, "three": 3, "few": 3, "a few": 3,
+            "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+            "twelve": 12, "eighteen": 18}
+_N_RE = r"(\d{1,3}|a couple|a few|an?|one|two|couple|three|few|four|five|six|seven|eight|nine|ten|eleven|twelve|eighteen)"
+_AGO_RE = re.compile(r"\b" + _N_RE + r"(?: of)? (day|week|month|year)s? ago\b")
+_LAST_N_RE = re.compile(r"\b(?:past|last|previous|prior)\s+" + _N_RE + r"(?: of)?\s+(day|week|month|year)s\b")
+
+
+def _n(word: str) -> int:
+    return int(word) if word.isdigit() else _NUMWORD.get(word, 1)
+
+
+def _months_back(d: date, n: int) -> date:
+    """The same day-of-month `n` months earlier (clamped to that month's length)."""
+    idx = d.year * 12 + (d.month - 1) - n
+    y, m = divmod(idx, 12)
+    last = (date(y + (m == 11), (m + 1) % 12 + 1, 1) - timedelta(days=1)).day
+    return date(y, m + 1, min(d.day, last))
+
+
 def parse_window(question: str, today: Optional[date] = None) -> tuple[date, date, str]:
     """Map natural-language time phrases to (start, end, label). CALENDAR periods ('this month',
     'last year') are real calendar boundaries — NOT rolling windows; 'this month' = the 1st to today,
@@ -99,6 +122,22 @@ def parse_window(question: str, today: Optional[date] = None) -> tuple[date, dat
         return d, d, "yesterday"
     if "today" in q:
         return today, today, "today"
+    # "3 days ago" (that day), "a week ago" / "2 weeks ago" (that week), "2 months ago" (that calendar
+    # month). A point in the past, never an average.
+    ago = _AGO_RE.search(q)
+    if ago:
+        n, unit = _n(ago.group(1)), ago.group(2)
+        if unit == "day":
+            d = today - timedelta(days=n)
+            return d, d, f"on {d.strftime('%b')} {d.day}"
+        if unit == "week":
+            e = today - timedelta(days=7 * n)
+            return e - timedelta(days=6), e, f"in the week ending {e.strftime('%b')} {e.day}"
+        if unit == "month":
+            first = _months_back(today.replace(day=1), n)
+            last = _months_back(today.replace(day=1), n - 1) - timedelta(days=1)
+            return first, last, f"in {first.strftime('%B')}" + (f" {first.year}" if first.year != today.year else "")
+        return date(today.year - n, 1, 1), date(today.year - n, 12, 31), f"in {today.year - n}"
     # "since March" / "since the start of the year" → from that point to today
     ms = re.search(r"\bsince\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b", q)
     if ms:
@@ -126,6 +165,16 @@ def parse_window(question: str, today: Optional[date] = None) -> tuple[date, dat
     if mp and int(mp.group(1)) not in (7, 30, 90):
         n = int(mp.group(1))
         return today - timedelta(days=n), today, f"the last {n} days"
+    # "the last two weeks", "past 6 months", "last 2 years" — rolling, back from today. ("last 3
+    # months" and "past 12 months" keep their long-standing 90-day / 12-month wording below.)
+    ln = _LAST_N_RE.search(q)
+    if ln and not (ln.group(2) == "day" or (ln.group(2) == "month" and _n(ln.group(1)) in (3, 12))):
+        n, unit = _n(ln.group(1)), ln.group(2)
+        if unit == "week":
+            return today - timedelta(days=7 * n), today, f"the last {n} weeks" if n > 1 else "the last 7 days"
+        if unit == "month":
+            return (_months_back(today, n), today, f"the last {n} months") if n > 1 else (today - timedelta(days=30), today, "the last 30 days")
+        return _months_back(today, 12 * n), today, f"the last {n} years" if n > 1 else "the last 12 months"
     # calendar month-to-date / last calendar month
     if re.search(r"\b(this month|month[ -]to[ -]date|\bmtd\b|so far this month)\b", q):
         return today.replace(day=1), today, "this month"
@@ -161,6 +210,10 @@ _LIABS_TOTAL = re.compile(r"\b(total liabilities|my liabilities|total debt|how m
 # Liquid cash across checking/savings (NOT a single account, NOT cash flow).
 _CASH = re.compile(r"\b(cash balance|how much cash|cash on hand|total cash|liquid cash|cash position|in cash\b|cash do i have)\b")
 _SPEND = re.compile(r"\b(purchase|transaction|charge|buy|bought|expense|item|thing|spent|spend|paid|payment)\b")
+# "Leave this out" words. Neither a category nor a merchant extractor understands them on its own.
+_EXCLUDE = re.compile(r"\b(excluding|exclude|except for|except|besides|other than|not counting|not including|apart from|"
+                      r"aside from|outside of|ignoring|leaving out|leave out|without|minus)\b")
+_MONTH_WORDS = r"january|february|march|april|june|july|august|september|october|november|december"
 
 
 def _intent_for(q: str) -> Optional[str]:
@@ -173,6 +226,21 @@ def _intent_for(q: str) -> Optional[str]:
     if re.search(r"^(should i|shall i|do you think i should)\b|\b(is it (a good idea|smart|wise|worth it) to)\b|\bwhat should i (do|buy|sell|pay)\b|\brecommend\b", q) \
             and not re.search(r"\bhow much should i\b", q):
         return "advice"
+    # 0a1) "what if I paid an extra $200 a month" → the What If page's simulation
+    if re.search(r"^(and )?what if\b|\bwhat (happens|would happen|changes) if\b|\bhow (much )?(sooner|faster) .*\bif i\b", q):
+        return "what_if"
+    # 0a2) exclusions ("besides groceries", "not counting the mortgage"). Answering about the very
+    #      thing the person asked to leave out is the worst kind of wrong, so this runs before every
+    #      rule that could grab the excluded word. Spending totals can do the subtraction; anything
+    #      else says plainly that it can't.
+    ex = _EXCLUDE.search(q)
+    if ex and not _NON_RECURRING.search(q):
+        strong = ex.group(1) not in ("without", "minus")
+        if re.search(r"\b(spend|spent|spending|expenses?|outflow|outgoings?)\b", q) \
+                and not re.search(r"\b(budget|average|typical|usual|biggest|largest|top|most|compare|versus|vs)\b", q):
+            return "spending_excluding"
+        if strong:
+            return "unsupported_exclusion"
     # 0b) affordability → safe-to-spend
     if re.search(r"\b(afford|can i (buy|spend|swing)|safe to spend|okay to spend|ok to spend|room to spend|after (my |the )?bills|left after bills|until payday)\b", q):
         return "affordability"
@@ -180,13 +248,26 @@ def _intent_for(q: str) -> Optional[str]:
     # often do we get paid" is about the rhythm, not the next date)
     if re.search(r"\b((three|3|third|extra|bonus|3rd)[- ]paychecks?|(three|3)[- ]pay ?(day|check)|paycheck months?|pay (schedule|frequency|cycle|calendar)|how often (do|does) (i|we|my \w+|\w+) (get )?paid|(bi-?weekly|semi-?monthly|twice a month|every other (week|friday)) (pay|paycheck)s?)\b", q):
         return "pay_schedule"
+    # 0c') "when will I be debt free" / "when is the mortgage paid off": about loans, though
+    # "when ... paid" reads like a payday question.
+    if re.search(r"\bdebt[- ]?free\b|\bout of debt\b", q) or (
+            re.search(r"\bpa(y|id) (it |them )?off\b", q) and re.search(r"\b(mortgage|loans?|debts?|car|heloc)\b", q)):
+        return "loan_detail"
     # 0c) next paycheck / payday
-    if re.search(r"\b(next (paycheck|pay ?day|deposit from work)|when('?s| is| do (i|we)| will (i|we)| does (my \w+|\w+)) .*\b(paid|payday|paycheck)|pay ?day)\b", q):
+    if re.search(r"\b(next (paycheck|pay ?day|deposit from work)|when('?s| is| do (i|we)| will (i|we)| does (my \w+|\w+)) .*\b(paid(?! off)|payday|paycheck)|pay ?day)\b", q):
         return "next_paycheck"
     # 0d) unusual / suspicious / anomalies / price changes
     if re.search(r"\b(unusual|weird|strange|odd|suspicious|anomal\w*|out of the ordinary|anything (i should|to) (worry|know) about|red flags?|price (hike|increase)s?|went up|charging me more|(get|got|gotten|become) more expensive|gone up)\b", q) \
             and not re.search(r"\bnet ?worth\b", q):
+        if re.search(r"\b(gone up|went up)\b", q) and re.search(r"\b(spend|spending|expenses|budget)\b", q) \
+                and not re.search(r"\b(unusual|weird|strange|odd|suspicious|price|charging)\b", q):
+            return "spending_compare"
         return "unusual_charges"
+    # 0d1) the month in review ("how was last month", "anything to review for November")
+    if re.search(r"\b(monthly|month[- ]end|end[- ]of[- ]month) (review|recap|close|check ?up)\b", q) \
+            or re.search(r"\b(review|recap|close out|sum up|summari[sz]e|summary of|rundown of|how (was|did)) .{0,12}\b(last month|this month|the month|" + _MONTH_WORDS + r")\b", q) \
+            or re.search(r"\b(anything|what) (do i need |should i |to )?(to )?(review|check|look at|clean up)\b", q):
+        return "monthly_review"
     # 0e) "how am I doing / what's new / summary" → the proactive briefing
     if re.search(r"^(how am i doing|how'?s it (going|looking)|how are things( looking)?|what'?s new|what'?s (up|going on)|anything new)[?!. ]*$", q) \
             or re.search(r"\b(summary|summarize|rundown|overview|recap|briefing|catch me up|the headlines|big picture)\b", q):
@@ -215,7 +296,8 @@ def _intent_for(q: str) -> Optional[str]:
     if re.search(r"\b(left|remaining) (this month|for the month|to spend)\b", q):
         return "budget_status"
     # 0k) per-week averages
-    if re.search(r"\b(per week|a week|each week|every week|weekly)\b", q) and re.search(r"\b(usually|typically|on average|average|spend|spending)\b", q):
+    if re.search(r"\b(per week|a week|each week|every week|weekly)\b", q) and re.search(r"\b(usually|typically|on average|average|spend|spending)\b", q) \
+            and not re.search(r"\bweeks? ago\b", q):
         return "monthly_average"
     # 0l) "average grocery bill" is a purchase-size question, not a due-date one
     if re.search(r"\b(average|typical|usual)\b.{0,20}\b(bill|run|trip|order|purchase)\b", q):
@@ -261,6 +343,14 @@ def _intent_for(q: str) -> Optional[str]:
             or re.search(r"\bcarr(y|ies|ied) (over|forward)\b|\bcarry(over|forward)\b|\bloss carr", q) \
             or re.search(r"\b(short|long)[- ]?term (gain|loss|capital)", q):
         return "trading_tax"
+    # whole-year tax estimate ("what will I owe in April", "am I getting a refund", "my tax bracket")
+    if re.search(r"\btax(es)? (estimate|bill|refund|return|bracket|rate|picture|situation|liability)\b|\b(estimated?|federal|state|income) tax(es)?\b"
+                 r"|\b(owe|pay|paying|get back|getting back|refund)\b.{0,30}\b(tax(es)?|irs|april|uncle sam)\b"
+                 r"|\b(tax(es)?|irs)\b.{0,30}\b(owe|refund|get back|getting back|this year|next year|in april)\b"
+                 r"|\bhow (big|much) (is|will) (my|our) refund\b|\b(my|our) refund (going to|will) be\b"
+                 r"|\b(marginal|effective) (tax )?(rate|bracket)\b|\bwithh(eld|olding)\b|\bsafe harbor\b|\bunderpayment\b", q) \
+            and not re.search(r"\b(property|sales|real estate) tax", q):
+        return "tax_estimate"
     # holding-level investment questions (one ticker, mover, biggest holding, gain/loss, allocation)
     if (_HOLDING.search(q)
             or re.search(r"\b(best|worst|top)\b.*\b(perform\w*|mover|gainer|loser|winner|up the most|down the most)\b", q)
@@ -448,6 +538,18 @@ def _spend_q(db):
     return db.query(Transaction).filter(Transaction.amount > 0, Transaction.is_transfer.is_(False))
 
 
+def _refund_rows(db, start, end):
+    """Refunds in the window: money back that nets against spending (the Dashboard and the weekly
+    digest subtract these; Ask Tusk must agree with them)."""
+    return (db.query(Transaction)
+            .filter(Transaction.amount < 0, Transaction.is_refund.is_(True), Transaction.is_transfer.is_(False),
+                    Transaction.date >= start, Transaction.date <= end).all())
+
+
+def _refund_note(refunds: float) -> str:
+    return f", after {_money(refunds)} in refunds" if refunds >= 0.005 else ""
+
+
 def _result(intent, label, answer, *, rows=None, facts=None, found=True):
     return {"intent": intent, "window": label, "answer": answer,
             "rows": rows or [], "facts": facts or [], "found": found, "grounded": True}
@@ -508,11 +610,14 @@ def spending_total(db, start, end, label, question: str = "") -> dict:
             .with_entities(Transaction.amount).all())
     if not txns:
         return _result("spending_total", label, f"I don't see any spending {_in(label)}.", found=False)
-    total = round(sum(float(a) for (a,) in txns), 2)
+    gross = round(sum(float(a) for (a,) in txns), 2)
+    refunds = round(sum(-float(t.amount) for t in _refund_rows(db, start, end)), 2)
+    total = round(gross - refunds, 2)
     n = len(txns)
-    ans = f"You spent about {_money(total)} across {n} purchase{'s' if n != 1 else ''} {_in(label)}."
+    ans = f"You spent about {_money(total)} across {n} purchase{'s' if n != 1 else ''} {_in(label)}{_refund_note(refunds)}."
     return _result("spending_total", label, ans,
-                   rows=[{"total": total, "count": n}], facts=[total, n])
+                   rows=[{"total": total, "count": n, "refunds": refunds, "before_refunds": gross}],
+                   facts=[total, n, refunds, gross])
 
 
 def top_merchant(db, start, end, label, question: str = "", *, limit: int = 5) -> dict:
@@ -524,6 +629,9 @@ def top_merchant(db, start, end, label, question: str = "", *, limit: int = 5) -
         m = t.display_name or "Unknown"
         slot = agg.setdefault(m, [0.0, 0])
         slot[0] += float(t.amount); slot[1] += 1
+    for t in _refund_rows(db, start, end):               # money back comes off that merchant's total
+        if (t.display_name or "Unknown") in agg:
+            agg[t.display_name or "Unknown"][0] += float(t.amount)
     ranked = sorted(agg.items(), key=lambda kv: -kv[1][0])[:limit]
     rows = [{"merchant": m, "total": round(v[0], 2), "count": v[1]} for m, v in ranked]
     top = rows[0]
@@ -538,8 +646,11 @@ def top_categories(db, start, end, label, question: str = "", *, limit: int = 6)
     if not txns:
         return _result("top_categories", label, f"I don't see any spending {_in(label)}.", found=False)
     agg: dict[str, float] = {}
-    for t in txns:
+    for t in txns + _refund_rows(db, start, end):        # refunds net against their category
         agg[t.display_category] = agg.get(t.display_category, 0.0) + float(t.amount)
+    agg = {c: v for c, v in agg.items() if v > 0}
+    if not agg:
+        return _result("top_categories", label, f"I don't see any spending {_in(label)}.", found=False)
     grand = sum(agg.values()) or 1.0
     ranked = sorted(agg.items(), key=lambda kv: -kv[1])[:limit]
     rows = [{"category": c, "total": round(v, 2), "share_pct": round(100 * v / grand, 1)} for c, v in ranked]
@@ -651,8 +762,15 @@ def portfolio(db, start, end, label, question: str = "") -> dict:
     facts = [val] if val is not None else []
     gl = b.get("unrealized_gain_loss_dollars")
     if gl is not None:
-        ans += f" Unrealized gain/loss on the invested portion is {_money(gl)}."
-        facts.append(gl)
+        measured = b.get("value_of_holdings_with_known_cost_dollars")
+        unmeasured = b.get("value_with_no_cost_on_file_dollars") or 0
+        if unmeasured > 0 and measured:
+            ans += (f" Unrealized gain/loss is {_money(gl)} on the {_money(measured)} of holdings with a"
+                    f" recorded cost; the other {_money(unmeasured)} has no cost on file, so its gain isn't known.")
+            facts += [gl, measured, unmeasured]
+        else:
+            ans += f" Unrealized gain/loss on the invested portion is {_money(gl)}."
+            facts.append(gl)
     return _result("portfolio", "now", ans, rows=[b], facts=facts)
 
 
@@ -749,10 +867,159 @@ def _match_merchant(question: str, names: list[str]) -> Optional[str]:
     return None
 
 
+_JOIN = re.compile(r"\band\b|&|\bplus\b|,|\bor\b")
+_SEG_NOISE = re.compile(r"\b(this|last|past|next|month|months|week|weeks|year|years|today|yesterday|so far|in|on|at|the|my|our|"
+                        r"any|all|of|for|from|to|during|over|days?|payments?|bills?|spending|purchases?|stuff|things?|"
+                        r"anything|everything|i|we|did|do|how|much|spend|spent|what|have|has|" + _MONTH_WORDS + r")\b|\d+|[?.!$]")
+
+
+def _entity_in(seg: str, known: set[str], names: list[str]) -> Optional[tuple[str, str]]:
+    """What one phrase names: ('category', X) or ('merchant', X), else None. A category spelled out in
+    full wins over a store that merely shares a word with it; a guessed category that isn't one of
+    the user's own never counts."""
+    seg = (seg or "").lower()
+    for c in sorted(known, key=len, reverse=True):
+        if re.search(r"\b" + re.escape(c.lower()) + r"\b", seg):
+            return "category", c
+    m = _match_merchant(seg, names)
+    if m:
+        return "merchant", m
+    c = _match_category(seg, known)
+    return ("category", c) if c in known else None
+
+
+def _entities(tail: str, known: set[str], names: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    """Every category/merchant named in a phrase like 'groceries and Mega Mart', in order, plus the
+    pieces that named nothing recognisable (so the caller can refuse rather than guess)."""
+    found: list[tuple[str, str]] = []
+    unknown: list[str] = []
+    for seg in _JOIN.split(tail or ""):
+        if not _SEG_NOISE.sub(" ", seg).strip(" -'"):
+            continue                                  # only a time phrase / filler — nothing named
+        ent = _entity_in(seg, known, names)
+        if ent is None:
+            unknown.append(_SEG_NOISE.sub(" ", seg).strip(" -'") or seg.strip())
+        elif ent not in found:
+            found.append(ent)
+    return found, unknown
+
+
+def _lines_for(db, start, end, ent: tuple[str, str]) -> tuple[float, int]:
+    """(net spend, purchase count) for one category or merchant in the window, refunds netted."""
+    kind, name = ent
+    hit = (lambda t: (t.display_category or "").lower() == name.lower()) if kind == "category" \
+        else (lambda t: t.display_name == name)
+    buys = [t for t in _spend_q(db).filter(Transaction.date >= start, Transaction.date <= end).all() if hit(t)]
+    back = sum(-float(t.amount) for t in _refund_rows(db, start, end) if hit(t))
+    return round(sum(float(t.amount) for t in buys) - back, 2), len(buys)
+
+
+def _several(db, question: str, known: set[str], *, start=None, end=None, label: str = "") -> Optional[dict]:
+    """'How much at Grocer Mart and Mega Mart' / 'on groceries and dining' — two or more things named
+    with a joining word. Answers for all of them together, each one named, instead of silently
+    answering about the first. None when the question names fewer than two."""
+    q = (question or "").lower()
+    if start is None or not _JOIN.search(q):
+        return None
+    m = re.search(r"\b(?:on|at|from|for)\b(.*)$", q)
+    found, _unknown = _entities(m.group(1) if m else q, known, _known_merchants(db))
+    if len(found) < 2:
+        return None
+    parts = [(ent, *_lines_for(db, start, end, ent)) for ent in found]
+    total = round(sum(v for _, v, _ in parts), 2)
+    if not any(n for _, _, n in parts):
+        names = " or ".join(e[1] for e, _, _ in parts)
+        return _result("category_spend", label, f"I don't see any spending on {names} {_in(label)}.", found=False)
+    detail = ", ".join(f"{_money(v)} {'on' if e[0] == 'category' else 'at'} {e[1]}" for e, v, _ in parts)
+    intent = "merchant_spend" if all(e[0] == "merchant" for e, _, _ in parts) else "category_spend"
+    return _result(intent, label, f"Together that's about {_money(total)} {_in(label)}: {detail}.",
+                   rows=[{e[0]: e[1], "total": v, "count": n} for e, v, n in parts],
+                   facts=[total] + [v for _, v, _ in parts] + [n for _, _, n in parts])
+
+
+def spending_excluding(db, start, end, label, question: str = "") -> dict:
+    """Spending with something left out — 'how much did I spend besides groceries', 'spending this
+    month not counting the mortgage'. Total minus the named categories/merchants, both shown."""
+    q = (question or "").lower()
+    m = _EXCLUDE.search(q)
+    found, unknown = _entities(q[m.end():] if m else "", _known_categories(db), _known_merchants(db))
+    if unknown or not found:
+        what = f"“{unknown[0]}”" if unknown else "what to leave out"
+        return _result("spending_excluding", label,
+                       f"I couldn't match {what} to one of your categories or stores, so I can't leave it out. "
+                       "Try the name as it appears in Transactions.", found=False)
+    # "on groceries besides Costco": the part before the exclusion narrows what is being added up.
+    head = re.search(r"\b(?:on|at|for)\b(.*)$", q[:m.start()]) if m else None
+    scope = _entity_in(head.group(1), _known_categories(db), _known_merchants(db)) if head else None
+    if scope and scope not in found:
+        return _excluding_within(db, start, end, label, scope, found)
+    buys = _spend_q(db).filter(Transaction.date >= start, Transaction.date <= end).with_entities(Transaction.amount).all()
+    if not buys:
+        return _result("spending_excluding", label, f"I don't see any spending {_in(label)}.", found=False)
+    everything = round(sum(float(a) for (a,) in buys) - sum(-float(t.amount) for t in _refund_rows(db, start, end)), 2)
+    parts = [(ent, _lines_for(db, start, end, ent)[0]) for ent in found]
+    left_out = round(sum(v for _, v in parts), 2)
+    rest = round(everything - left_out, 2)
+    names = " and ".join(e[1] for e, _ in parts)
+    if left_out == 0:
+        ans = f"You spent about {_money(everything)} {_in(label)}, and none of it was {names}."
+    else:
+        detail = ", ".join(f"{e[1]} was {_money(v)}" for e, v in parts)
+        ans = (f"Leaving out {names}, you spent about {_money(rest)} {_in(label)}. "
+               f"Everything together was {_money(everything)}; {detail}.")
+    return _result("spending_excluding", label, ans,
+                   rows=[{"excluding": names, "total": rest, "everything": everything, "left_out": left_out}],
+                   facts=[rest, everything, left_out] + [v for _, v in parts])
+
+
+def _hit(ent: tuple[str, str]):
+    kind, name = ent
+    return (lambda t: (t.display_category or "").lower() == name.lower()) if kind == "category" \
+        else (lambda t: t.display_name == name)
+
+
+def _excluding_within(db, start, end, label, scope: tuple[str, str], found: list) -> dict:
+    """'Groceries besides Costco': one category or store, less the part of it that is also one of
+    the things to leave out. Refunds netted, like every other spending total."""
+    inside = _hit(scope)
+    rows = [(t, float(t.amount)) for t in _spend_q(db).filter(Transaction.date >= start, Transaction.date <= end).all()
+            if inside(t)]
+    rows += [(t, float(t.amount)) for t in _refund_rows(db, start, end) if inside(t)]     # refunds are negative
+    word = "on" if scope[0] == "category" else "at"
+    if not rows:
+        return _result("spending_excluding", label, f"I don't see any spending {word} {scope[1]} {_in(label)}.", found=False)
+    whole = round(sum(a for _, a in rows), 2)
+    parts = [(ent, round(sum(a for t, a in rows if _hit(ent)(t)), 2)) for ent in found]
+    left_out = round(sum(a for t, a in rows if any(_hit(ent)(t) for ent in found)), 2)
+    rest = round(whole - left_out, 2)
+    names = " and ".join(e[1] for e, _ in parts)
+    if left_out == 0:
+        ans = f"You spent about {_money(whole)} {word} {scope[1]} {_in(label)}, and none of it was {names}."
+    else:
+        detail = ", ".join(f"{e[1]} was {_money(v)}" for e, v in parts)
+        ans = (f"Leaving out {names}, you spent about {_money(rest)} {word} {scope[1]} {_in(label)}. "
+               f"All of {scope[1]} was {_money(whole)}; {detail} of that.")
+    return _result("spending_excluding", label, ans,
+                   rows=[{"within": scope[1], "excluding": names, "total": rest, "everything": whole, "left_out": left_out}],
+                   facts=[rest, whole, left_out] + [v for _, v in parts])
+
+
+def unsupported_exclusion(db, start, end, label, question: str = "") -> dict:
+    """A 'besides / excluding / other than' question about something other than a spending total.
+    Says it can't leave things out there — never answers about the excluded thing instead."""
+    return _result("unsupported_exclusion", label,
+                   "I can't leave things out of that kind of question yet, and I'd rather say so than answer about "
+                   "the wrong thing. I can do it for spending totals: try “how much did I spend this month "
+                   "excluding groceries”.", found=False)
+
+
 def category_spend(db, start, end, label, question: str = "") -> dict:
     """Spend in ONE category over the window — 'how much did I spend on groceries this month'."""
     q0 = (question or "").lower()
     known = _known_categories(db)
+    several = _several(db, question, known, start=start, end=end, label=label)
+    if several:
+        return several
     cat = _match_category(question, known)
     # "food" with separate Groceries + Dining categories → answer for both together.
     if re.search(r"\bfood\b", q0) and not any("food" in k.lower() for k in known):
@@ -797,20 +1064,27 @@ def category_spend(db, start, end, label, question: str = "") -> dict:
                                          "Uncategorized")) == cat_l)
         .all()
     )
-    total = round(sum(float(t.amount) for t in txns), 2)
+    gross = round(sum(float(t.amount) for t in txns), 2)
     n = len(txns)
     if n == 0:
         if _match_merchant(question, _known_merchants(db)):
             return merchant_spend(db, start, end, label, question)
         return _result("category_spend", label, f"I don't see any {cat} spending {_in(label)}.", found=False)
-    ans = f"You spent about {_money(total)} on {cat} {_in(label)} across {n} purchase{'s' if n != 1 else ''}."
+    refunds = round(sum(-float(t.amount) for t in _refund_rows(db, start, end)
+                        if (t.display_category or "").lower() == cat_l), 2)
+    total = round(gross - refunds, 2)
+    ans = f"You spent about {_money(total)} on {cat} {_in(label)} across {n} purchase{'s' if n != 1 else ''}{_refund_note(refunds)}."
     return _result("category_spend", label, ans,
-                   rows=[{"category": cat, "total": total, "count": n}], facts=[total, n])
+                   rows=[{"category": cat, "total": total, "count": n, "refunds": refunds}],
+                   facts=[total, n, refunds, gross])
 
 
 def merchant_spend(db, start, end, label, question: str = "") -> dict:
     """Spend at ONE merchant over the window — 'how much did I spend at Costco'."""
     q = (question or "").lower()
+    several = _several(db, question, _known_categories(db), start=start, end=end, label=label)
+    if several:
+        return several
     m = _match_merchant(question, _known_merchants(db))
     if not m and _match_category(question, _known_categories(db)):
         return category_spend(db, start, end, label, question)   # "at restaurants" is a category, not a store
@@ -832,11 +1106,13 @@ def merchant_spend(db, start, end, label, question: str = "") -> dict:
                        rows=[{"date": last.date.isoformat(), "merchant": m, "amount": amt}], facts=[amt])
     txns = [t for t in _spend_q(db).filter(Transaction.date >= start, Transaction.date <= end).all()
             if t.display_name == m]
-    total = round(sum(float(t.amount) for t in txns), 2)
+    gross = round(sum(float(t.amount) for t in txns), 2)
     n = len(txns)
     if n == 0:
         return _result("merchant_spend", label, f"I don't see any spending at {m} {_in(label)}.", found=False)
-    avg = round(total / n, 2)
+    refunds = round(sum(-float(t.amount) for t in _refund_rows(db, start, end) if t.display_name == m), 2)
+    total = round(gross - refunds, 2)
+    avg = round(gross / n, 2)
     if re.search(r"\b(how often|how many times|how frequently|visits?)\b", q):
         days = max((end - start).days, 1)
         per_week = round(n / (days / 7), 1)
@@ -844,10 +1120,11 @@ def merchant_spend(db, start, end, label, question: str = "") -> dict:
                f"{_money(total)} in total ({_money(avg)} a visit).")
         return _result("merchant_spend", label, ans, rows=[{"merchant": m, "count": n, "total": total, "per_week": per_week}],
                        facts=[n, per_week, total, avg])
-    ans = f"You spent about {_money(total)} at {m} {_in(label)} across {n} purchase{'s' if n != 1 else ''}"
+    ans = f"You spent about {_money(total)} at {m} {_in(label)} across {n} purchase{'s' if n != 1 else ''}{_refund_note(refunds)}"
     ans += f" — about {_money(avg)} each." if n > 1 else "."
     return _result("merchant_spend", label, ans,
-                   rows=[{"merchant": m, "total": total, "count": n}], facts=[total, n, avg])
+                   rows=[{"merchant": m, "total": total, "count": n, "refunds": refunds}],
+                   facts=[total, n, avg, refunds, gross])
 
 
 def recent_transactions(db, start, end, label, question: str = "", *, limit: int = 8) -> dict:
@@ -1516,6 +1793,27 @@ def loan_detail(db, start, end, label, question: str = "") -> dict:
     if not debts:
         return _result("loan_detail", "now", "I don't see any loans or balances owed.", found=False)
     q = (question or "").lower()
+    # "When will I be debt free?" is about every loan, not the biggest one.
+    if re.search(r"\bdebt[- ]?free\b|\bout of debt\b|\b(all|every)\b[^.?]*\b(loans?|debts?)\b[^.?]*\b(paid|gone|done)\b"
+                 r"|\bpa(y|id) off\b[^.?]*\b(all|every(thing)?)\b", q):
+        free = res.get("debt_free_date") if isinstance(res, dict) else None
+        loans = [d for d in debts if d.get("on_loans_page")]
+        if free and loans:
+            last = max((d for d in loans if d.get("payoff_date")), key=lambda d: d["payoff_date"], default=None)
+            which = f"your {len(loans)} loans would all" if len(loans) > 1 else f"your {loans[0].get('name') or 'loan'} would"
+            ans = f"At what you're paying now, {which} be paid off around {_fmt_month_year(free)}"
+            if last and len(loans) > 1:
+                ans += f"; the last to go is {last.get('name')}"
+            ans += "."
+            left_out = res.get("loans_without_terms") or []
+            if left_out:
+                ans += f" That leaves out {', '.join(left_out)}, which has no rate or payment on file."
+            if any("credit" in (d.get("kind") or "") for d in debts if not d.get("on_loans_page")):
+                ans += " Credit card balances aren't in that date."
+            return _result("loan_detail", "now", ans, rows=debts, facts=[len(loans)])
+        return _result("loan_detail", "now",
+                       "I can't work out a debt-free date yet: no loan has both a rate and a payment on file. "
+                       "Add them on the Loans page.", found=False)
     named = None
     for d in debts:
         nm = (d.get("name") or "").lower()
@@ -1546,6 +1844,12 @@ def loan_detail(db, start, end, label, question: str = "") -> dict:
     if re.search(r"\b(rate|apr|interest rate)\b", q) and rate is not None:
         return _result("loan_detail", "now", f"Your {nm} interest rate is {rate}%.", rows=[t], facts=[rate])
     if re.search(r"\b(payment|monthly|per month)\b", q) and pay:
+        escrow = t.get("escrow_monthly")
+        if escrow:
+            total = round(pay + escrow, 2)
+            return _result("loan_detail", "now",
+                           f"Your {nm} monthly payment is {_money(total)}: {_money(pay)} toward the loan and {_money(escrow)} of escrow.",
+                           rows=[t], facts=[total, pay, escrow])
         return _result("loan_detail", "now", f"Your {nm} monthly payment is {_money(pay)}.", rows=[t], facts=[pay])
     if re.search(r"\b(paid off|payoff|pay off|when|how long)\b", q) and payoff:
         return _result("loan_detail", "now", f"At the current payment, your {nm} is projected to be paid off around {_fmt_month_year(payoff)}.",
@@ -1716,6 +2020,9 @@ def agent_status(db, start, end, label, question: str = "") -> dict:
     """READ-ONLY status of the trading agent — what it holds, what's pending YOUR approval, cash/
     deployable, and whether it's armed. Insight only: this never places, approves, or changes
     anything (placement stays your in-app Approve)."""
+    from app.database import is_demo_session
+    if is_demo_session(db):     # the agent's files are the owner's real ones
+        return _result("agent_status", "now", "The trading agent isn't part of the demo.")
     from app.routers import agent_trading as at
     status = _safe_call(at.agent_trading_status) or {}
     q = (question or "").lower()
@@ -1875,12 +2182,13 @@ def spending_compare(db, start, end, label, question: str = "") -> dict:
         prev_start = prev_end_full.replace(day=1)
         prev_same = min(today.day, prev_end_full.day)
         prev_end_same = prev_start.replace(day=prev_same)
-        cur = round(sum(float(a) for (a,) in _spend_q(db).filter(Transaction.date >= mtd_start, Transaction.date <= today)
-                        .with_entities(Transaction.amount).all()), 2)
-        prev_same_total = round(sum(float(a) for (a,) in _spend_q(db).filter(Transaction.date >= prev_start, Transaction.date <= prev_end_same)
-                                    .with_entities(Transaction.amount).all()), 2)
-        prev_full = round(sum(float(a) for (a,) in _spend_q(db).filter(Transaction.date >= prev_start, Transaction.date <= prev_end_full)
-                              .with_entities(Transaction.amount).all()), 2)
+        def _net(a, b):
+            out = sum(float(x) for (x,) in _spend_q(db).filter(Transaction.date >= a, Transaction.date <= b)
+                      .with_entities(Transaction.amount).all())
+            return round(out + sum(float(t.amount) for t in _refund_rows(db, a, b)), 2)
+        cur = _net(mtd_start, today)
+        prev_same_total = _net(prev_start, prev_end_same)
+        prev_full = _net(prev_start, prev_end_full)
         if prev_full == 0 and cur == 0:
             return _result("spending_compare", "this month", "I don't see spending in either month to compare.", found=False)
         chg = round(cur - prev_same_total, 2)
@@ -1892,7 +2200,7 @@ def spending_compare(db, start, end, label, question: str = "") -> dict:
             # Name the categories that moved most vs the same days last month.
             def _by_cat(a, b):
                 agg = {}
-                for t in _spend_q(db).filter(Transaction.date >= a, Transaction.date <= b).all():
+                for t in _spend_q(db).filter(Transaction.date >= a, Transaction.date <= b).all() + _refund_rows(db, a, b):
                     agg[t.display_category] = agg.get(t.display_category, 0.0) + float(t.amount)
                 return agg
             cur_c, prev_c = _by_cat(mtd_start, today), _by_cat(prev_start, prev_end_same)
@@ -2180,7 +2488,7 @@ def monthly_average(db, start, end, label, question: str = "", *, months: int = 
         kind = "income"
     else:
         rows = _spend_q(db).filter(Transaction.date >= since).with_entities(Transaction.amount).all()
-        tot = sum(float(a) for (a,) in rows)
+        tot = sum(float(a) for (a,) in rows) + sum(float(t.amount) for t in _refund_rows(db, since, _now()))
         kind = "spending"
     if not rows:
         return _result("monthly_average", f"{months} months", f"I don't see enough history to average your {kind}.", found=False)
@@ -2198,7 +2506,9 @@ def help_intent(db, start, end, label, question: str = "") -> dict:
     """Greeting / 'what can you do' — a short menu of what Ask Tusk answers (no figures)."""
     ans = ("Hi. Ask me anything about your own numbers: what you spent this month or at a store, your "
            "balances and net worth, what's due, how the budget is doing, your subscriptions, or how your "
-           "investments are positioned. I only read — I never change anything.")
+           "investments are positioned. I can also leave things out (“spending this month excluding the "
+           "mortgage”), sum up last month, read your tax estimate, and try a what-if (“what if I paid an "
+           "extra $200 a month on my loans”). I only read — I never change anything.")
     return _result("help", "now", ans, rows=[], facts=[])
 
 
@@ -2313,33 +2623,73 @@ def briefing_read(db, start, end, label, question: str = "") -> dict:
     return _result("briefing", "now", text or "Nothing notable to report right now.", rows=[], facts=_all_numbers(snap))
 
 
+_PAY_NOISE = re.compile(r"\b(did|have|has|was|is|were|i|we|you|pay|paid|paying|payment|payments|autopay|made|posted|"
+                        r"gone|go|went|through|clear|cleared|yet|already|the|my|our|a|an|this|last|month|week|year|"
+                        r"today|yesterday|bill|bills|for|to|on|in|of|off|it|that)\b|[?.!,']")
+
+
 def payment_made(db, start, end, label, question: str = "") -> dict:
-    """'Did I pay the mortgage this month / has the card payment gone through' — looks for the payment
-    itself in the ledger (mortgage/loan category, or a card-payment transfer) inside the window."""
+    """'Did I pay the mortgage this month / has the card payment gone through / did I pay City Power' —
+    looks for THAT payment in the ledger inside the window. Says 'Yes' only when what it found is the
+    thing that was asked about."""
     q = (question or "").lower()
-    if not re.search(r"\b(this month|last month|yesterday|today|week|days|in [a-z]+)\b", q):
+    if not re.search(r"\b(this month|last month|yesterday|today|week|days|ago|since|in [a-z]+)\b", q):
         start, end = _now().replace(day=1), _now()
         label = "this month"
-    if re.search(r"\bmortgage|home loan|house payment\b", q):
-        kind, pat = "mortgage payment", re.compile(r"mortgage|home loan|lender", re.I)
-    elif re.search(r"\bcard\b", q):
-        kind, pat = "card payment", re.compile(r"card|autopay|payment", re.I)
-    elif re.search(r"\brent\b", q):
-        kind, pat = "rent", re.compile(r"rent", re.I)
-    else:
-        kind, pat = "payment", re.compile(r"payment|autopay|loan|mortgage", re.I)
     txns = (db.query(Transaction).filter(Transaction.date >= start, Transaction.date <= end, Transaction.amount > 0)
             .order_by(Transaction.date.desc()).all())
-    hits = [t for t in txns if pat.search(f"{t.display_category or ''} {t.display_name or ''} {t.name or ''}")]
-    if kind == "card payment":
-        hits = [t for t in hits if t.is_transfer or re.search(r"payment|autopay", (t.name or "").lower())]
-    if not hits:
-        return _result("payment_made", label, f"I don't see a {kind} posted {_in(label)} yet.", rows=[], facts=[])
-    t = hits[0]
-    amt = round(float(t.amount), 2)
+
+    def _yes(t):
+        amt = round(float(t.amount), 2)
+        return _result("payment_made", label,
+                       f"Yes — {_money(amt)} to {t.display_name} on {_fmt_day(t.date.isoformat())}.",
+                       rows=[{"date": t.date.isoformat(), "merchant": t.display_name, "amount": amt}], facts=[amt])
+
+    def _text(t):
+        return f"{t.display_category or ''} {t.display_name or ''} {t.name or ''}"
+
+    kind = pat = None
+    if re.search(r"\b(mortgage|home loan|house payment)\b", q):
+        kind, pat = "mortgage payment", re.compile(r"mortgage|home loan|lender", re.I)
+    elif re.search(r"\b(credit )?cards?\b", q):
+        kind, pat = "card payment", re.compile(r"card|autopay|payment", re.I)
+    elif re.search(r"\brent\b", q):
+        kind, pat = "rent", re.compile(r"\brent\b", re.I)
+    if kind:
+        hits = [t for t in txns if pat.search(_text(t))]
+        if kind == "card payment":
+            hits = [t for t in hits if t.is_transfer or re.search(r"payment|autopay", (t.name or "").lower())]
+        if not hits:
+            return _result("payment_made", label, f"I don't see a {kind} posted {_in(label)} yet.", rows=[], facts=[])
+        return _yes(hits[0])
+
+    # Any other bill: the payee has to be the one that was named.
+    names = list(dict.fromkeys(t.display_name for t in txns if t.display_name))
+    payee = _match_merchant(q, names)
+    if payee:
+        return _yes(next(t for t in txns if t.display_name == payee))
+    subject = " ".join(_PAY_NOISE.sub(" ", re.sub(r"\b(" + _MONTH_WORDS + r")\b", " ", q)).split())
+    if not subject:
+        return _result("payment_made", label,
+                       "Which one? Name the bill or who it goes to — “did I pay the mortgage”, “did I pay City Power”.",
+                       found=False)
+    # Named a kind of bill ("electric", "internet") rather than a payee: show what was paid in that
+    # category and let the person recognise theirs. Never a "Yes" for a payee they didn't name.
+    cat = _match_category(subject, _known_categories(db))
+    if cat:
+        seen, rows = set(), []
+        for t in txns:
+            if (t.display_category or "").lower() == cat.lower() and not t.is_transfer and t.display_name not in seen:
+                seen.add(t.display_name)
+                rows.append({"date": t.date.isoformat(), "merchant": t.display_name, "amount": round(float(t.amount), 2)})
+        if rows:
+            listing = "; ".join(f"{_money(r['amount'])} to {r['merchant']} on {_fmt_day(r['date'])}" for r in rows[:4])
+            return _result("payment_made", label,
+                           f"I can't tell which payee is your {subject} bill. Paid under {cat} {label}: {listing}.",
+                           rows=rows, facts=[r["amount"] for r in rows])
     return _result("payment_made", label,
-                   f"Yes — {_money(amt)} to {t.display_name} on {_fmt_day(t.date.isoformat())}.",
-                   rows=[{"date": t.date.isoformat(), "merchant": t.display_name, "amount": amt}], facts=[amt])
+                   f"I don't see a payment {_in(label)} that I can match to “{subject}”. If it goes by another name on "
+                   "your statement, ask with that name.", rows=[], facts=[], found=False)
 
 
 def unusual_charges(db, start, end, label, question: str = "") -> dict:
@@ -2376,8 +2726,180 @@ def unusual_charges(db, start, end, label, question: str = "") -> dict:
     return _result("unusual_charges", label, ans, rows=large + hikes + new, facts=facts)
 
 
+def _amount_in(q: str) -> Optional[float]:
+    m = re.search(r"\$\s*([\d,]+(?:\.\d+)?)\s*(k\b)?|\b([\d,]+(?:\.\d+)?)\s*(k|dollars|bucks)\b|\b(\d[\d,]*(?:\.\d+)?)\b", q or "")
+    if not m:
+        return None
+    raw = (m.group(1) or m.group(3) or m.group(5) or "").replace(",", "")
+    try:
+        return float(raw) * (1000 if (m.group(2) or m.group(4)) == "k" else 1)
+    except ValueError:
+        return None
+
+
+def tax_estimate(db, start, end, label, question: str = "") -> dict:
+    """Whole-year income tax estimate from the Tax Estimate page — 'what will I owe in April', 'am I
+    getting a refund', 'what's my tax bracket'. Uses the wages and withholding saved on that page."""
+    from app.routers.tax_estimate import get_tax_estimate
+    q = (question or "").lower()
+    ym = re.search(r"\b(20\d\d)\b", q)
+    year = int(ym.group(1)) if ym else None
+    if year is None and re.search(r"\blast year\b", q):
+        year = _now().year - 1
+    try:
+        est = get_tax_estimate(year=year, form=None, what_if=None, db=db)
+    except Exception:  # noqa: BLE001 — a year the page can't do, or nothing saved yet
+        return _result("tax_estimate", "tax year", "I couldn't work out a tax estimate for that year. Open Tax Estimate to check what's entered.", found=False)
+    yr, r = est["year"], est["result"]
+    if "wages" in est["needs"]:
+        return _result("tax_estimate", str(yr),
+                       f"I can't estimate {yr} taxes yet: the Tax Estimate page has no wages or withholding entered for {yr}. "
+                       "Add them from your pay stubs or W-2s and I can tell you what you'd owe or get back.", found=False)
+    bal = round(float(r["total_balance"]), 2)
+    fed, st = round(float(r["federal_balance"]), 2), round(float(r["state_balance"]), 2)
+    paid = round(float(r["federal_paid"]) + float(r["state_paid"]), 2)
+    total_tax = round(float(r["total_tax"]), 2)
+    bracket = round(float(r["bracket_rate"]) * 100)
+    side = lambda v: f"{'owe' if v >= 0 else 'get back'} {_money(abs(v))}"   # noqa: E731
+    if re.search(r"\b(bracket|marginal|effective)\b", q):
+        eff = round(float(r["effective_rate"]) * 100, 1)
+        ans = (f"For {yr} your top federal bracket is {bracket}%, and federal tax works out to about {eff}% of your "
+               f"total income of {_money(round(float(r['total_income'])))}.")
+        facts = [bracket, eff, round(float(r["total_income"]))]
+    else:
+        lead = "you'd owe about" if bal >= 0 else "you'd get back about"
+        ans = (f"For {yr}, the estimate says {lead} {_money(abs(bal))} at filing: federal, {side(fed)}; state, {side(st)}. "
+               f"That's {_money(total_tax)} in tax against {_money(paid)} already paid in.")
+        facts = [abs(bal), abs(fed), abs(st), total_tax, paid]
+        if "withholding" in est["needs"]:
+            ans += " No withholding is entered, so this assumes nothing has been paid in yet."
+        elif not est.get("year_complete"):
+            ans += " The year isn't over, so it only counts what's been entered and earned so far."
+    ans += " It's an estimate from the Tax Estimate page, not a filed return."
+    return _result("tax_estimate", str(yr), ans, facts=facts + [yr],
+                   rows=[{"year": yr, "total_balance": bal, "federal_balance": fed, "state_balance": st,
+                          "total_tax": total_tax, "paid": paid, "bracket_pct": bracket}])
+
+
+def what_if(db, start, end, label, question: str = "") -> dict:
+    """'What if I paid an extra $200 a month on my loans / spent $300 less / invested $500 more' —
+    runs the What If page's simulation with that one change and reports what moves."""
+    import json as _json
+    from app.routers.household_plan import what_if as _what_if
+    from app.services import plan_inputs
+    q = (question or "").lower()
+    amt = _amount_in(q)
+    levers: dict = {}
+    if amt:
+        once = not re.search(r"\b(a|per|each|every) month\b|\bmonthly\b", q) and re.search(r"\b(once|one[- ]time|lump|bonus|windfall)\b", q)
+        if once:
+            pass                                             # one-off events need a date; the page does those
+        elif re.search(r"\b(mortgage|loans?|debts?|cards?|principal|pay(ing)? (down|off))\b", q):
+            levers = {"extra_debt_payment": amt}
+        elif re.search(r"\b(invest\w*|401\(?k\)?|ira|brokerage|contribut\w*)\b", q):
+            levers = {"monthly_investing": amt}
+        elif re.search(r"\b(spen[dt]\w*|cut|trim|save[ds]?|saving)\b", q):
+            more = bool(re.search(r"\b(more|extra|increase|raise[ds]?)\b", q)) and not re.search(r"\b(less|cut|trim|save[ds]?|saving|fewer)\b", q)
+            levers = {"monthly_spending_change": amt if more else -amt}
+        elif re.search(r"\b(earn\w*|ma[dk]e|income|raise|paid|salary)\b", q):
+            levers = {"monthly_income_change": -amt if re.search(r"\b(less|lost|lose|cut)\b", q) else amt}
+    saved = plan_inputs.load(db, "what_if")[0] or {}
+    if levers:
+        payload = {"levers": levers, "assumptions": saved.get("assumptions") or {}}
+    else:
+        payload = saved
+    try:
+        res = _what_if(inputs=_json.dumps(payload) if payload else None, db=db)
+    except Exception:  # noqa: BLE001
+        return _result("what_if", "plan", "I couldn't run that scenario. Open What If to try it there.", found=False)
+    years = int(res["assumptions"]["horizon_years"])
+    base, diff = res["baseline"], res.get("diff")
+    if not diff:
+        ans = (f"As things stand, the plan shows a net worth of about {_money(base['end']['net_worth'])} in {years} years"
+               + (f", with your loans paid off by {base['debt_free_date']}" if base.get("debt_free_date") else "")
+               + ". Give me one monthly change to try — “what if I paid an extra $200 a month on my loans” — "
+                 "or open What If for one-time events.")
+        return _result("what_if", f"{years} years", ans, facts=[base["end"]["net_worth"], years],
+                       rows=[{"net_worth_at_end": base["end"]["net_worth"], "debt_free_date": base.get("debt_free_date")}])
+    what = {"extra_debt_payment": "an extra {} a month toward your loans",
+            "monthly_investing": "investing {} more a month",
+            "monthly_spending_change": "spending {} {} a month",
+            "monthly_income_change": "bringing in {} {} a month"}
+    if levers:
+        k, v = next(iter(levers.items()))
+        how = what[k].format(_money(abs(v)), "more" if v > 0 else "less") if "change" in k else what[k].format(_money(v))
+    else:
+        how = "the changes saved on the What If page"
+    nw = diff["net_worth_change_at_end"]
+    bits = [f"net worth in {years} years comes out {_money(abs(nw))} {'higher' if nw >= 0 else 'lower'} "
+            f"({_money(res['scenario']['end']['net_worth'])} instead of {_money(base['end']['net_worth'])})"]
+    facts = [abs(nw), res["scenario"]["end"]["net_worth"], base["end"]["net_worth"], years] + [abs(v) for v in levers.values()]
+    sooner = diff.get("debt_free_months_sooner")
+    if sooner:
+        bits.append(f"your loans are paid off {abs(sooner)} month{'s' if abs(sooner) != 1 else ''} {'sooner' if sooner > 0 else 'later'}")
+        facts.append(abs(sooner))
+    saved_int = diff.get("interest_saved") or 0
+    if abs(saved_int) >= 1:
+        bits.append(f"you pay {_money(abs(saved_int))} {'less' if saved_int > 0 else 'more'} in interest")
+        facts.append(abs(saved_int))
+    ans = (f"With {how}: " + "; ".join(bits) + ". That uses the What If page's assumptions, "
+           "so treat it as a projection, not a promise.")
+    return _result("what_if", f"{years} years", ans, facts=facts,
+                   rows=[{"change": how, **{k: diff.get(k) for k in ("net_worth_change_at_end", "debt_free_months_sooner", "interest_saved")}}])
+
+
+def monthly_review(db, start, end, label, question: str = "") -> dict:
+    """The month in review — 'how was last month', 'anything to review for November': money in and
+    out against your usual, what moved most, and how many items want a look on Monthly Review."""
+    from app.services import monthly_review as mr, plan_inputs
+    q = (question or "").lower()
+    today = _now()
+    if re.search(r"\b(this month|so far)\b", q):
+        year, month = today.year, today.month
+    elif re.search(r"\b(" + _MONTH_WORDS + r")\b", q) or re.search(r"\bmonths? ago\b", q):
+        year, month = start.year, start.month
+    else:
+        year, month = mr.default_month(today)
+    saved = plan_inputs.load(db, "monthly_review")[0]
+    r = mr.compute_monthly_review(db, year, month, today=today, saved=saved)
+    name = date(year, month, 1).strftime("%B") + (f" {year}" if year != today.year else "")
+    if not r["transaction_count"]:
+        return _result("monthly_review", name, f"I don't have any transactions for {name}.", found=False)
+    t = r["totals"]
+    ans = (f"{name}{' so far' if r['in_progress'] else ''}: {_money(t['income'])} in, {_money(t['spending'])} out, "
+           f"{'leaving' if t['net'] >= 0 else 'short by'} {_money(abs(t['net']))}.")
+    facts = [t["income"], t["spending"], abs(t["net"])]
+    avg = r.get("average")
+    if avg and not r["in_progress"]:
+        d = round(t["spending"] - avg["spending"], 2)
+        if abs(d) >= 1:
+            ans += f" Spending was {_money(abs(d))} {'above' if d > 0 else 'below'} your usual {_money(avg['spending'])}."
+            facts += [abs(d), avg["spending"]]
+    if r["movers"]:
+        mv = r["movers"][0]
+        ans += f" Biggest mover: {mv['category']}, {_money(abs(mv['change']))} {'more' if mv['change'] > 0 else 'less'} than usual."
+        facts.append(abs(mv["change"]))
+    words = {"uncategorized": "uncategorized", "duplicates": "possible duplicate", "large": "unusually large",
+             "new_merchants": "first-time merchant", "price_changes": "price change", "over_budget": "over-budget category"}
+    dismissed = set(((saved or {}).get("dismissed") or {}).get(r["month"]) or [])
+    todo = [(len([i for i in items if i["id"] not in dismissed]), words[k]) for k, items in r["checks"].items() if k in words]
+    todo = [(n, w) for n, w in todo if n]
+    if todo:
+        ans += " To look at: " + ", ".join(f"{n} {w}{'' if n == 1 or w == 'uncategorized' else 's'}" for n, w in todo) + ". Monthly Review has the list."
+        facts += [n for n, _ in todo]
+    else:
+        ans += " Nothing is waiting for a look."
+    return _result("monthly_review", name, ans, facts=facts,
+                   rows=[{"month": r["month"], **t, "to_review": sum(n for n, _ in todo)}])
+
+
 RETRIEVERS = {
     "help": help_intent,
+    "spending_excluding": spending_excluding,
+    "unsupported_exclusion": unsupported_exclusion,
+    "tax_estimate": tax_estimate,
+    "what_if": what_if,
+    "monthly_review": monthly_review,
     "briefing": briefing_read,
     "payment_made": payment_made,
     "advice": advice_refusal,
@@ -2445,41 +2967,18 @@ def _numbers_in(text: str) -> set[float]:
     return out
 
 
-def grounding_ok(text: str, allowed) -> tuple[bool, Optional[float]]:
-    """True iff every dollar-ish figure in `text` matches a retrieved value (within 1% / $1).
-    Small integers (counts, day spans, calendar years) are permitted — they're not invented
-    figures. Returns (ok, first_offending_number)."""
-    allowed_set: set[float] = set()
-    for a in allowed:
-        try:
-            allowed_set.add(round(abs(float(a)), 2))
-        except (TypeError, ValueError):
-            pass
-    for n in _numbers_in(text):
-        if any(abs(n - a) <= max(1.0, a * 0.01) for a in allowed_set):
-            continue
-        # Permit only obvious non-figures: a 4-digit calendar year, or a small whole number
-        # (day-of-month, day span, or a small count like "1 of 8"). A dollar amount like 1737 is
-        # NOT exempt — it must be grounded. Window labels we emit ("the last 30/90 days",
-        # "12 months", "7 days") all fall under 99, so they pass without opening a fabrication hole.
-        if n == int(n) and (1900 <= n <= 2100 or n <= 99):
-            continue
-        return False, n
-    return True, None
+def grounding_ok(text: str, allowed, *, source: Optional[str] = None) -> tuple[bool, Optional[float]]:
+    """True iff every figure in `text` is one Python computed, written at the precision shown —
+    see services/grounding.py for the rules. With `source`, `text` must also be a faithful rephrase
+    of it: no dropped figure, no flipped direction, no yes turned into a no. Returns (ok, reason)."""
+    from app.services import grounding
+    return grounding.check(text, allowed, source=source)
 
 
 # ── snapshot numbers (for the open-ended grounding gate) ─────────────────
 def _all_numbers(obj) -> list:
-    out: list = []
-    if isinstance(obj, dict):
-        for v in obj.values():
-            out += _all_numbers(v)
-    elif isinstance(obj, (list, tuple)):
-        for v in obj:
-            out += _all_numbers(v)
-    elif isinstance(obj, (int, float)) and not isinstance(obj, bool):
-        out.append(obj)
-    return out
+    from app.services import grounding
+    return grounding.all_numbers(obj)
 
 
 _REFUSAL = ("I don't have a grounded answer for that one. I can tell you exactly what you spent (by month, "
@@ -2493,31 +2992,33 @@ ONLY numbers and names present in the snapshot. If the snapshot doesn't contain 
 so plainly and name the tab to open.""")
 
 
+def _refuse(source: str = "refusal", grounded: bool = True) -> dict:
+    return {"intent": None, "window": None, "answer": _REFUSAL, "rows": [],
+            "found": False, "grounded": grounded, "source": source}
+
+
 def _open_ended(db, question: str, history: Optional[list]) -> dict:
     """No intent matched. If the local model is on, let it narrate the snapshot — but only accept
     the answer if every figure it states is grounded; otherwise refuse. Never fabricates."""
     from app.services import assistant as A
-    from app.services.llm_ollama import LLMUnavailable, OllamaClient
+    from app.services.llm_ollama import LLMUnavailable, ready_client
 
+    client = ready_client()
+    if client is None:
+        return _refuse()
     snap = A.gather_snapshot(db)
-    allowed = _all_numbers(snap)
-    if not settings.LLM_ENABLED:
-        return {"intent": None, "window": None, "answer": _REFUSAL, "rows": [],
-                "found": False, "grounded": True, "source": "refusal"}
     try:
-        client = OllamaClient(base_url=settings.LLM_URL, model=settings.LLM_MODEL)
-        if not client.health():
-            return {"intent": None, "window": None, "answer": _REFUSAL, "rows": [],
-                    "found": False, "grounded": True, "source": "refusal"}
         text = client.complete(_OPEN_SYSTEM, A._user_prompt(question, snap, history))
-    except (LLMUnavailable, Exception):  # noqa: BLE001
-        return {"intent": None, "window": None, "answer": _REFUSAL, "rows": [],
-                "found": False, "grounded": True, "source": "refusal"}
-    ok, _bad = grounding_ok(text, allowed)
+    except LLMUnavailable:
+        return _refuse()
+    except Exception:  # noqa: BLE001 — a real bug, not "the model is off": keep the answer safe, but say so in the log
+        _log.exception("Ask Tusk open-ended answer failed")
+        return _refuse()
+    ok, why = grounding_ok(text, _all_numbers(snap))
     if not ok:
         # the model cited a number it wasn't handed → don't show it, refuse instead
-        return {"intent": None, "window": None, "answer": _REFUSAL, "rows": [],
-                "found": False, "grounded": False, "source": "guarded"}
+        _log.info("Ask Tusk open-ended answer withheld (ungrounded: %s)", why)
+        return _refuse("guarded", grounded=False)
     return {"intent": None, "window": None, "answer": text, "rows": [],
             "found": True, "grounded": True, "source": "ollama"}
 
@@ -2539,12 +3040,10 @@ def _llm_route(question: str) -> Optional[str]:
     """Safety-net router: when the deterministic keyword router misses, the local model picks the best
     retriever from the catalog. It only chooses WHICH retriever; the numbers still come from that
     retriever deterministically. Returns a valid intent name or None. Never raises; no-op if LLM off."""
-    if not settings.LLM_ENABLED:
-        return None
     try:
-        from app.services.llm_ollama import OllamaClient
-        client = OllamaClient(base_url=settings.LLM_URL, model=settings.LLM_MODEL)
-        if not client.health():
+        from app.services.llm_ollama import ready_client
+        client = ready_client()
+        if client is None:
             return None
         out = client.complete(_ROUTER_SYSTEM, f"QUESTION: {question}\n\nCATALOG:\n{_catalog_text()}")
         tok = (out or "").strip().split()
@@ -2602,21 +3101,19 @@ def _maybe_rephrase(question: str, deterministic: str, facts: list) -> str:
     """Optionally have the LLM make the deterministic answer more natural — but ACCEPT it only if it
     stays grounded (every figure still matches the retrieved facts). On any doubt, keep the exact
     deterministic answer. Natural phrasing must never cost accuracy."""
-    if not settings.LLM_ENABLED:
-        return deterministic
     try:
-        from app.services.llm_ollama import LLMUnavailable, OllamaClient
-        client = OllamaClient(base_url=settings.LLM_URL, model=settings.LLM_MODEL)
-        if not client.health():
+        from app.services.llm_ollama import ready_client
+        client = ready_client()
+        if client is None:
             return deterministic
         cand = client.complete(_REPHRASE_SYSTEM, f"Rephrase this, keeping all numbers/names/dates exactly:\n{deterministic}")
-    except (Exception,):  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         return deterministic
     cand = (cand or "").strip()
     if not cand:
         return deterministic
     # the rephrase may only use figures that were in the deterministic answer (its own numbers)
-    ok, _bad = grounding_ok(cand, _numbers_in(deterministic) | set(float(f) for f in facts if _is_num(f)))
+    ok, _bad = grounding_ok(cand, [], source=deterministic)
     return cand if ok else deterministic
 
 

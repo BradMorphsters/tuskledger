@@ -12,6 +12,7 @@ import {
 import { useLatestRequest } from '../hooks/useLatestRequest'
 import { SkeletonPage } from '../components/Skeleton'
 import LoansSummary from '../components/LoansSummary'
+import PlanInputsNotice from '../components/PlanInputsNotice'
 import { usePlanInputs } from '../hooks/usePlanInputs'
 import { loadJSON, saveJSON } from '../lib/storage'
 
@@ -119,7 +120,7 @@ export default function Loans() {
   const [loans, setLoans] = useState([])
   const [loading, setLoading] = useState(true)
   const [selectedId, setSelectedId] = useState(null)
-  const [plan, setPlan] = usePlanInputs('loans', {
+  const [plan, setPlan, saveState] = usePlanInputs('loans', {
     initial: loadPlan,
     persist: storePlan,
     toServer: planToServer,
@@ -164,6 +165,8 @@ export default function Loans() {
       <p style={{ color: 'var(--text-muted)', marginTop: -8, fontSize: 13 }}>
         Everything you owe in one place, a payoff plan across all loans, and amortization for each one.
       </p>
+
+      <PlanInputsNotice state={saveState} />
 
       <LoansSummary
         overrides={overrides}

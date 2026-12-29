@@ -6,12 +6,17 @@
  * helpers — color routing for ST/LT and holding-period formatting —
  * are the only frontend-side logic worth pinning.
  */
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import {
   termColor,
   gainLossColor,
   formatHoldingPeriod,
   taxCoverageNote,
+  washDisallowedNote,
+  washLockedTile,
+  WashAmount,
+  agentAccountNote,
 } from './TradingTax'
 
 describe('termColor', () => {
@@ -82,5 +87,66 @@ describe('formatHoldingPeriod', () => {
 
   it('returns 0d for zero days (defensive)', () => {
     expect(formatHoldingPeriod(0)).toBe('0d')
+  })
+})
+
+describe('washDisallowedNote', () => {
+  const data = (disallowed, locked) => ({
+    by_symbol: [{ symbol: 'AAA', wash_disallowed: disallowed }],
+    summary: { wash_sale_disallowed_locked: locked },
+  })
+
+  it('says whether any loss is still locked', () => {
+    expect(washDisallowedNote(data(500, 0))).toMatch(/Nothing is still locked/)
+    expect(washDisallowedNote(data(500, 120))).toMatch(/still locked: \$120\.00/)
+  })
+
+  it('is silent without wash sales', () => {
+    expect(washDisallowedNote(data(0, 0))).toBeNull()
+    expect(washDisallowedNote({})).toBeNull()
+  })
+})
+
+describe('agentAccountNote', () => {
+  const agent_account = { trade_count: 2, last_trade: '2025-03-04' }
+
+  it('says how many trades are counted and through when', () => {
+    expect(agentAccountNote({ agent_account })).toMatch(/2 trades .* Mar 4, 2025/)
+  })
+
+  it('is silent for one account, or with no agent trades', () => {
+    expect(agentAccountNote({ agent_account, is_account_filtered: true })).toBeNull()
+    expect(agentAccountNote({ agent_account: null })).toBeNull()
+  })
+})
+
+describe('washLockedTile', () => {
+  it('counts what is still locked from earlier years', () => {
+    const t = washLockedTile({
+      summary: { wash_sale_disallowed_locked: 0, wash_sale_disallowed_captured: 0 },
+      wash_sale_carried_in: { amount: 40, symbols: ['AAA', 'BBB'] },
+    })
+    expect(t).toEqual({ value: 40, sub: '$40.00 from earlier years (AAA, BBB)', accent: 'orange' })
+  })
+
+  it('is orange only while something is locked', () => {
+    const tile = (locked, captured) => washLockedTile({
+      summary: { wash_sale_disallowed_locked: locked, wash_sale_disallowed_captured: captured },
+    })
+    expect(tile(10, 90)).toMatchObject({ value: 10, accent: 'orange' })
+    expect(tile(10, 90).sub).toMatch(/\$90\.00 released/)
+    expect(tile(0, 90)).toMatchObject({ value: 0, accent: 'green' })
+    expect(tile(0, 0)).toMatchObject({ sub: 'no wash sales detected', accent: 'muted' })
+  })
+})
+
+describe('WashAmount', () => {
+  const html = props => renderToStaticMarkup(<WashAmount {...props} />)
+
+  it('shows only the locked part in orange', () => {
+    expect(html({ disallowed: 500, locked: 0 })).toBe('$500.00')
+    expect(html({ disallowed: 500, locked: 20 })).toMatch(/^\$500\.00<div style="color:var\(--accent-orange\)[^>]*>\$20\.00 still locked/)
+    expect(html({ disallowed: 500, locked: 500 })).toMatch(/^<span style="color:var\(--accent-orange\)">\$500\.00/)
+    expect(html({ disallowed: 0 })).toBe('—')
   })
 })

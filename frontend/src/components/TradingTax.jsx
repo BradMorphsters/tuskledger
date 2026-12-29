@@ -23,6 +23,7 @@ import { usePlanInputs } from '../hooks/usePlanInputs'
 import { loadJSON, saveJSON } from '../lib/storage'
 import PreflightSellModal from './PreflightSellModal'
 import WashSaleWatch from './WashSaleWatch'
+import PlanInputsNotice from './PlanInputsNotice'
 
 const STORAGE_KEY = 'tuskledger.tradingTaxRates.v1'
 const DEFAULT_RATES = { ordinary: 22, ltcg: 15, state: 4.25 }
@@ -73,6 +74,67 @@ export function taxCoverageNote(data) {
   }
 }
 
+/**
+ * What the per-symbol wash amounts and their colours mean, or null when there
+ * are none. Exported for tests.
+ */
+export function washDisallowedNote(data) {
+  if (!data?.by_symbol?.some(s => s.wash_disallowed > 0)) return null
+  const locked = data.summary?.wash_sale_disallowed_locked || 0
+  return 'Wash disallowed adds up losses postponed because you bought the same stock within 30 days. '
+    + 'One loss can appear more than once. Each is added to the cost of the replacement shares and '
+    + 'counts when you sell those. Gray amounts are released: you have sold the replacement shares. '
+    + (locked > 0
+      ? `Orange is still locked: ${formatCurrency(locked)}, in shares not sold yet.`
+      : 'Nothing is still locked.')
+    + ' The realized columns already allow for this.'
+}
+
+/**
+ * The "Wash-sale locked" tile: this year's locked losses plus the ones still
+ * locked from earlier years' sales. Exported for tests.
+ */
+export function washLockedTile(data) {
+  const s = data?.summary || {}
+  const thisYear = s.wash_sale_disallowed_locked || 0
+  const carried = data?.wash_sale_carried_in?.amount || 0
+  const released = s.wash_sale_disallowed_captured || 0
+  const parts = []
+  if (carried > 0) {
+    parts.push(`${formatCurrency(carried)} from earlier years (${data.wash_sale_carried_in.symbols.join(', ')})`)
+  }
+  if (thisYear > 0) parts.push('replacement shares not sold yet')
+  if (released > 0) parts.push(`${formatCurrency(released)} released`)
+  return {
+    value: thisYear + carried,
+    sub: parts.join(' · ') || 'no wash sales detected',
+    accent: thisYear + carried > 0 ? 'orange' : released > 0 ? 'green' : 'muted',
+  }
+}
+
+/** A wash-sale amount: gray once released, orange for what is still locked. */
+export function WashAmount({ disallowed, locked = 0 }) {
+  if (!(disallowed > 0)) return '—'
+  const orange = { color: 'var(--accent-orange)' }
+  if (locked >= disallowed) return <span style={orange}>{formatCurrency(disallowed)}</span>
+  return (
+    <>
+      {formatCurrency(disallowed)}
+      {locked > 0 && (
+        <div style={{ ...orange, fontSize: 11 }}>{formatCurrency(locked)} still locked</div>
+      )}
+    </>
+  )
+}
+
+/** Which trades from the agent account the all-accounts view counts, or null. */
+export function agentAccountNote(data) {
+  const a = data?.agent_account
+  if (!a || data.is_account_filtered) return null
+  return `Includes ${a.trade_count} trade${a.trade_count === 1 ? '' : 's'} this app placed in your agent account, `
+    + `the last on ${formatDate(a.last_trade)}. Trades you made there yourself aren’t included.`
+}
+
 export default function TradingTax({ accountFilter }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -104,7 +166,7 @@ export default function TradingTax({ accountFilter }) {
   // Tax-rate inputs are kept on the server (and in this browser) — most
   // users have a stable bracket and don't want to re-enter it every visit,
   // and the phone app estimates with the same rates.
-  const [rates, setRates] = usePlanInputs('tax_rates', {
+  const [rates, setRates, saveState] = usePlanInputs('tax_rates', {
     initial: () => ({ ...DEFAULT_RATES, ...loadJSON(STORAGE_KEY) }),
     persist: v => saveJSON(STORAGE_KEY, v),
     toServer: ({ ordinary, ltcg, state }) => ({ ordinary, ltcg, state }),
@@ -177,6 +239,9 @@ export default function TradingTax({ accountFilter }) {
 
   const { summary, tax, matches, open_positions, lt_savings } = data
   const coverage = taxCoverageNote(data)
+  const washNote = washDisallowedNote(data)
+  const washTile = washLockedTile(data)
+  const agentNote = agentAccountNote(data)
   const hasActivity = summary.match_count > 0
   const hasOpenPositions = (open_positions || []).length > 0
 
@@ -245,6 +310,8 @@ export default function TradingTax({ accountFilter }) {
         </span>
       </div>
 
+      <PlanInputsNotice state={saveState} />
+
       {/* Wash-scope explainer — copy adapts to the selected mode. The
           all-accounts mode is IRS-correct; per-account is informational
           and we say so explicitly so the user doesn't think it's the
@@ -304,6 +371,11 @@ export default function TradingTax({ accountFilter }) {
           {coverage.body}
         </div>
       )}
+      {agentNote && (
+        <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--text-secondary)' }}>
+          {agentNote}
+        </p>
+      )}
 
       {/* Headline tiles */}
       <div style={{
@@ -325,21 +397,9 @@ export default function TradingTax({ accountFilter }) {
         />
         <HeadlineTile
           label="Wash-sale locked"
-          value={summary.wash_sale_disallowed_locked || 0}
-          sub={
-            summary.wash_sale_disallowed_locked > 0
-              ? `truly stuck — replacement still open${summary.wash_sale_disallowed_captured > 0
-                  ? ` · ${formatCurrency(summary.wash_sale_disallowed_captured)} captured downstream`
-                  : ''}`
-              : summary.wash_sale_disallowed > 0
-                ? `${formatCurrency(summary.wash_sale_disallowed_captured || summary.wash_sale_disallowed)} captured downstream — chain terminated`
-                : "no wash sales detected"
-          }
-          accent={
-            summary.wash_sale_disallowed_locked > 0
-              ? 'orange'
-              : summary.wash_sale_disallowed > 0 ? 'green' : 'muted'
-          }
+          value={washTile.value}
+          sub={washTile.sub}
+          accent={washTile.accent}
           hideSign
         />
         <HeadlineTile
@@ -395,7 +455,9 @@ export default function TradingTax({ accountFilter }) {
             {lt_savings.slice(0, 6).map(p => {
               // Find the matching open_positions row to get
               // plaid_security_id + earliest_buy_date for the modal.
-              const fullPos = open_positions.find(op => op.symbol === p.symbol)
+              // The same symbol can be open in two accounts.
+              const sameSymbol = open_positions.filter(op => op.symbol === p.symbol)
+              const fullPos = sameSymbol.find(op => op.quantity === p.quantity) || sameSymbol[0]
               return (
                 <LtCountdownCard
                   key={p.symbol}
@@ -427,7 +489,7 @@ export default function TradingTax({ accountFilter }) {
           <SectionHeader
             icon={Trophy}
             title="Top realized winners & losers"
-            subtitle="Closed positions ranked by realized $ this year. Use to see what's actually driving the headline numbers."
+            subtitle="Closed positions ranked by realized $ this year, after wash sales. Use to see what's actually driving the headline numbers."
           />
           <div style={{
             display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12,
@@ -447,6 +509,11 @@ export default function TradingTax({ accountFilter }) {
             title={`Per-symbol realized P&L (${data.by_symbol.length} symbol${data.by_symbol.length === 1 ? '' : 's'})`}
             subtitle="Every ticker you've closed this year, sorted by absolute realized magnitude."
           />
+          {washNote && (
+            <p style={{ margin: '0 0 10px', fontSize: 12, lineHeight: 1.5, color: 'var(--text-secondary)' }}>
+              {washNote}
+            </p>
+          )}
           <div className="card" style={{ padding: 0 }}>
             <div className="table-wrapper">
               <table>
@@ -489,9 +556,9 @@ export default function TradingTax({ accountFilter }) {
                       </td>
                       <td style={{
                         textAlign: 'right', fontVariantNumeric: 'tabular-nums',
-                        color: s.wash_disallowed > 0 ? 'var(--accent-orange)' : 'var(--text-muted)',
+                        color: 'var(--text-muted)',
                       }}>
-                        {s.wash_disallowed > 0 ? formatCurrency(s.wash_disallowed) : '—'}
+                        <WashAmount disallowed={s.wash_disallowed} locked={s.wash_locked} />
                       </td>
                       <td style={{
                         textAlign: 'right', fontVariantNumeric: 'tabular-nums',
@@ -515,8 +582,9 @@ export default function TradingTax({ accountFilter }) {
           user's marginal rate), suggested replacement security, and
           a wash-sale safety check. The Pre-flight button reuses the
           existing modal so the user can model the actual tax-time
-          impact before placing the trade. */}
-      {data.tlh_candidates && data.tlh_candidates.length > 0 && (
+          impact before placing the trade. Current year only: a sale made
+          today can't offset an earlier year's gains. */}
+      {year === currentYear && data.tlh_candidates && data.tlh_candidates.length > 0 && (
         <div>
           <SectionHeader
             icon={Scissors}
@@ -807,13 +875,13 @@ export default function TradingTax({ accountFilter }) {
                       </td>
                       <td style={{
                         textAlign: 'right', fontVariantNumeric: 'tabular-nums',
-                        color: m.wash_sale_disallowed > 0 ? 'var(--accent-orange)' : 'var(--text-muted)',
+                        color: 'var(--text-muted)',
                       }}>
                         {m.wash_sale_disallowed > 0 ? (
                           <span title={m.wash_sale_replacement_account_name
                             ? `Cross-account wash: replacement buy was in ${m.wash_sale_replacement_account_name}`
                             : 'Wash sale within this account'}>
-                            {formatCurrency(m.wash_sale_disallowed)}
+                            <WashAmount disallowed={m.wash_sale_disallowed} locked={m.wash_sale_locked} />
                             {m.wash_sale_replacement_account_name && (
                               <span style={{ fontSize: 10, marginLeft: 4 }}>⤳</span>
                             )}

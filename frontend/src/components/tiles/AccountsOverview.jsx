@@ -218,8 +218,9 @@ export function AccountsOverview() {
                 fontWeight: 600, fontSize: 14,
                 color: 'var(--text-primary)',
               }}>
-                {g.side === 'liability' ? '−' : ''}
-                {fmtMoney(g.subtotal)}
+                {g.side === 'liability' && g.subtotal >= 0 ? '−' : ''}
+                {/* Below zero the debts are overpaid: a credit. */}
+                {fmtMoney(g.side === 'liability' ? Math.abs(g.subtotal) : g.subtotal)}
               </span>
             </div>
           ))}

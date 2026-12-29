@@ -285,7 +285,7 @@ export default function AINarrative() {
           textTransform: 'none',
           fontSize: 11,
         }}>
-          · {isDemo ? 'demo data' : `local · ${state.model || 'ollama'}`}
+          · {isDemo ? 'demo data' : state.source === 'fallback' ? 'computed locally · AI wording unavailable' : `local · ${state.model || 'ollama'}`}
           {timeLabel && (
             <>
               {' · '}

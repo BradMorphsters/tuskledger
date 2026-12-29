@@ -44,6 +44,8 @@ export function PortfolioSnapshot() {
     total_value,
     total_gain_loss,
     total_gain_loss_pct,
+    gain_measured_value,
+    gain_unmeasured_value,
     allocation = [],
     top_holdings = [],
   } = summary
@@ -96,7 +98,9 @@ export function PortfolioSnapshot() {
               <> · {gainPositive ? '+' : ''}{total_gain_loss_pct.toFixed(1)}%</>
             )}
             <span style={{ color: 'var(--text-dim)', fontWeight: 400 }}>
-              {' '}unrealized
+              {' '}unrealized{gain_unmeasured_value > 0 && gain_measured_value
+                ? `, on the ${fmtMoney(gain_measured_value)} with a recorded cost`
+                : ''}
             </span>
           </div>
         )}

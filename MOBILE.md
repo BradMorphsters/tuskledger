@@ -9,6 +9,11 @@ The phone is a thin client that renders read-only views over the network.**
 Nothing syncs. Nothing replicates. If the laptop is asleep, the phone shows
 a connection error — that's the design, not a bug.
 
+For the **iPhone app**, use Tailscale instead: it needs no domain and puts
+nothing on the public internet. See "Away from home" in
+[`mobile/README.md`](mobile/README.md). The Cloudflare route below is for the
+web UI in a phone browser.
+
 ---
 
 ## When to use this runbook

@@ -2,7 +2,9 @@
 
 The Retirement form, the Trading Tax rates and the Loans page's what-ifs used
 to live only in one browser. They are kept here so every browser, and the
-phone's documents, plan with the same numbers.
+phone's documents, plan with the same numbers. The Tax Estimate's wages and
+withholding, the What If page's levers and the Monthly Review's checked-off
+items are kept here too.
 
 One small JSON file per database (so demo mode never sees real answers) under
 backend/var/plan_inputs/, or PLAN_INPUTS_DIR. Each section is stored exactly in
@@ -26,7 +28,7 @@ from typing import Annotated, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from sqlalchemy.orm import Session
 
-SECTIONS = ("retirement", "tax_rates", "loans")
+SECTIONS = ("retirement", "tax_rates", "loans", "tax_estimate", "what_if", "monthly_review")
 MAX_BYTES = 64 * 1024
 
 
@@ -77,6 +79,95 @@ class StepEvent(_Strict):
     label: Optional[_Label] = None
 
 
+_Dollars = Annotated[float, Field(ge=0, le=1e9)]
+_Year = Annotated[str, Field(pattern=r"^20\d\d$")]
+_Month = Annotated[str, Field(pattern=r"^20\d\d-(0[1-9]|1[0-2])$")]
+
+
+class Earner(_Strict):
+    """One W-2 (or the last pay stub of the year)."""
+    label: Annotated[str, Field(max_length=60)] = ""
+    wages: _Dollars = 0.0
+    federal_withheld: _Dollars = 0.0
+    state_withheld: _Dollars = 0.0
+
+
+class TaxYearForm(_Strict):
+    """One year's answers on the Tax Estimate page. A box left empty (null)
+    means "use what the app worked out", where it can work one out."""
+    filing: Literal["mfj", "single", "hoh"] = "mfj"
+    earners: list[Earner] = Field(default_factory=list, max_length=6)
+    interest: Optional[_Dollars] = None
+    ordinary_dividends: Optional[_Dollars] = None
+    qualified_dividends: Optional[_Dollars] = None
+    other_income: Optional[_Money] = None
+    business_profit: Optional[_Money] = None
+    st_net: Optional[_Money] = None
+    lt_net: Optional[_Money] = None
+    carryover_st: Optional[_Dollars] = None
+    carryover_lt: Optional[_Dollars] = None
+    hsa_deduction: Optional[_Dollars] = None
+    ira_deduction: Optional[_Dollars] = None
+    student_loan_interest: Optional[_Dollars] = None
+    other_adjustments: Optional[_Dollars] = None
+    itemized_deductions: Optional[_Dollars] = None
+    other_deductions: Optional[_Dollars] = None
+    children: Optional[int] = Field(None, ge=0, le=20)
+    other_dependents: Optional[int] = Field(None, ge=0, le=20)
+    other_credits: Optional[_Dollars] = None
+    estimated_payments: Optional[_Dollars] = None
+    state_estimated_payments: Optional[_Dollars] = None
+    state_rate: Optional[float] = Field(None, ge=0, le=15)      # percent, as typed
+    state_subtractions: Optional[_Dollars] = None
+    prior_year_tax: Optional[_Dollars] = None
+    prior_year_agi: Optional[_Dollars] = None
+
+
+class TaxEstimateInputs(_Strict):
+    years: dict[_Year, TaxYearForm] = Field(default_factory=dict, max_length=12)
+
+
+class PlanEvent(_Strict):
+    """A one-time amount: negative is a purchase, positive a windfall."""
+    label: Annotated[str, Field(max_length=60)] = ""
+    amount: _Money
+    month: int = Field(ge=0, le=600)                 # months from now
+
+
+class WhatIfLevers(_Strict):
+    extra_debt_payment: float = Field(0.0, ge=0, le=100000)        # per month
+    monthly_spending_change: float = Field(0.0, ge=-100000, le=100000)
+    monthly_income_change: float = Field(0.0, ge=-100000, le=100000)
+    monthly_investing: float = Field(0.0, ge=0, le=100000)         # more than today
+    one_time: list[PlanEvent] = Field(default_factory=list, max_length=20)
+
+
+class WhatIfAssumptions(_Strict):
+    """Percentages, as typed."""
+    investment_return: float = Field(6.0, ge=-10, le=20)
+    cash_yield: float = Field(2.0, ge=0, le=15)
+    income_growth: float = Field(3.0, ge=-10, le=20)
+    inflation: float = Field(3.0, ge=0, le=20)
+    home_growth: float = Field(3.0, ge=-10, le=20)
+    horizon_years: int = Field(10, ge=1, le=40)
+    cash_floor: float = Field(0.0, ge=0, le=1e8)
+    monthly_income: Optional[_Dollars] = None        # null = the app's average
+    monthly_spending: Optional[_Dollars] = None      # besides loan payments
+    monthly_contributions: Optional[_Dollars] = None  # into investments, outside take-home pay
+
+
+class WhatIfInputs(_Strict):
+    levers: WhatIfLevers = Field(default_factory=WhatIfLevers)
+    assumptions: WhatIfAssumptions = Field(default_factory=WhatIfAssumptions)
+
+
+class MonthlyReviewInputs(_Strict):
+    """Which months are signed off, and the items waved through in each."""
+    reviewed: dict[_Month, Annotated[str, Field(max_length=40)]] = Field(default_factory=dict, max_length=240)
+    dismissed: dict[_Month, Annotated[list[Annotated[str, Field(max_length=80)]], Field(max_length=500)]] = Field(
+        default_factory=dict, max_length=240)
+
+
 _Blank = Literal[""]        # an emptied number box
 _Who = Literal["you", "spouse"]
 # Query parameters the page works out from its own fields (see retirement_args).
@@ -116,7 +207,10 @@ def _retirement_model() -> type[BaseModel]:
 
 
 def _model(section: str) -> type[BaseModel]:
-    return {"tax_rates": TaxRates, "loans": LoanInputs}.get(section) or _retirement_model()
+    return {
+        "tax_rates": TaxRates, "loans": LoanInputs, "tax_estimate": TaxEstimateInputs,
+        "what_if": WhatIfInputs, "monthly_review": MonthlyReviewInputs,
+    }.get(section) or _retirement_model()
 
 
 def _clean(section: str, raw: Union[bytes, dict]) -> dict:

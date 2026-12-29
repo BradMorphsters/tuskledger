@@ -50,6 +50,7 @@ import {
   upcomingBills,
 } from '../db/queries';
 import { useInsightsStore } from '../insights/store';
+import { localToday } from '../spending/months';
 import { useAppNavigation } from '../navigation/types';
 import { useMask } from '../privacy';
 import { useSyncStore } from '../sync/manager';
@@ -234,7 +235,7 @@ export default function DashboardScreen() {
       )}
 
       {/* ── Weekly digest (laptop-computed; hidden until first insights sync) ── */}
-      {insights?.weekly_digest && <WeeklyDigestCard digest={insights.weekly_digest} />}
+      {insights?.weekly_digest && <WeeklyDigestCard digest={insights.weekly_digest} today={localToday()} />}
 
       {/* ── Spending pace (hidden when <2 baseline months of data) ─── */}
       {pace && <PaceCard pace={pace} />}
@@ -277,7 +278,7 @@ export default function DashboardScreen() {
           not everyone budgets cycle-to-cycle — net worth, accounts and the
           month view carry more weight for a glance. ── */}
       {insights?.safe_to_spend && (
-        <SafeToSpendCard data={insights.safe_to_spend} generatedAt={insights.generated_at} />
+        <SafeToSpendCard data={insights.safe_to_spend} today={localToday()} generatedAt={insights.generated_at} />
       )}
 
       {/* ── Top categories ──────────────────────────────────────── */}

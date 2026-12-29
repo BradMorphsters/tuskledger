@@ -140,7 +140,8 @@ export async function buildSnapshot(): Promise<WidgetSnapshot> {
 /**
  * Written instead while "Hide amounts" is on: no figures and no accounts.
  * Zeros would read as real balances, so the fields are left out, and the
- * widget says "Amounts hidden" (WidgetContent.read in Snapshot.swift).
+ * widget says "Amounts hidden" and when this was written. Keep in step with
+ * `WidgetContent` in mobile/targets/widget/Snapshot.swift.
  */
 export interface HiddenWidgetSnapshot {
   updatedAt: string;

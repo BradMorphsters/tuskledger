@@ -52,8 +52,8 @@ backend:
   Plaid Link won't initialize and Plaid sync won't run.
 - **No local LLM.** Ollama isn't installed in the container — running
   an 8B model on a small shared App Service plan is a bad fit. The Ask panel and
-  AI Insights tile both fall back to canned responses in demo mode
-  (which they already do client-side; no extra wiring needed).
+  AI Insights tile both describe the demo's own numbers with fixed
+  wording instead (no model involved).
 - **No auth.** `DEV_BYPASS_AUTH=true` so visitors don't hit a login
   wall. The read-only middleware is the actual security boundary; auth
   would just be a nuisance with nothing to protect.

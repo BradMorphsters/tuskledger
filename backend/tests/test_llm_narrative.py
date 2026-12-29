@@ -33,7 +33,9 @@ import pytest
 
 from app.services import llm_ollama
 from app.services.insights_narrative import (
-    DEMO_NARRATIVE,
+    CategorySlice,
+    InsightsBundle,
+    describe,
     build_insights_bundle,
     build_user_prompt,
 )
@@ -154,14 +156,20 @@ def test_complete_raises_when_response_has_no_content(monkeypatch):
 # ─── Demo narrative is self-contained ──────────────────────────────
 
 
-def test_demo_narrative_is_static_string():
-    """No template substitution, no DB, no model — just a fixed string
-    so marketing screenshots are reproducible without Ollama."""
-    assert isinstance(DEMO_NARRATIVE, str)
-    assert len(DEMO_NARRATIVE) > 100  # actual content, not a stub
-    # No raw f-string leakage
-    assert "{" not in DEMO_NARRATIVE
-    assert "}" not in DEMO_NARRATIVE
+def test_demo_narrative_restates_the_bundle():
+    """Demo mode words the bundle itself, so the card can't disagree with
+    the tiles next to it."""
+    up = CategorySlice("Shopping", 900, 600, 300, 50.0, ["Target", "Amazon"])
+    down = CategorySlice("Travel", 10, 210, -200, -95.2)
+    text = describe(InsightsBundle(
+        period_label="April 2026", period_kind="mtd", period_total_spending=4321.4,
+        baseline_total_spending=4000, period_vs_baseline_delta=321.4, period_vs_baseline_pct=8.0,
+        categories_up=[up], categories_down=[down],
+        notable_largest_transaction={"merchant": "Delta", "amount": 640, "date": "2026-04-09"},
+    ))
+    assert "$4,321 in April 2026 so far, 8% above" in text
+    assert "Shopping is up the most, by $300, mainly Target and Amazon." in text
+    assert "Travel (-$200)" in text and "$640 to Delta on April 9" in text
 
 
 # ─── Insights bundle math + prompt structure ───────────────────────

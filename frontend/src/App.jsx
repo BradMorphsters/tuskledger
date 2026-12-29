@@ -1,4 +1,4 @@
-import { Routes, Route, NavLink, useLocation } from 'react-router-dom'
+import { Navigate, Routes, Route, NavLink, useLocation } from 'react-router-dom'
 import RouteErrorBoundary from './components/RouteErrorBoundary'
 import BackendUnreachable from './components/BackendUnreachable'
 import {
@@ -36,6 +36,9 @@ import {
   Bot,
   CalendarClock,
   Wallet,
+  Calculator,
+  Scale,
+  ClipboardCheck,
 } from 'lucide-react'
 import { useEffect, useState, useCallback } from 'react'
 
@@ -48,6 +51,9 @@ import NetWorth from './pages/NetWorth'
 import Loans from './pages/Loans'
 import Retirement from './pages/Retirement'
 import TaxPrepPack from './pages/TaxPrepPack'
+import TaxEstimate from './pages/TaxEstimate'
+import WhatIf from './pages/WhatIf'
+import MonthlyReview from './pages/MonthlyReview'
 import CashFlow from './pages/CashFlow'
 import CashFlowCalendar from './pages/CashFlowCalendar'
 import ConnectAccounts from './pages/ConnectAccounts'
@@ -172,7 +178,7 @@ export default function App() {
   const handleRefreshDemo = async () => {
     if (!window.confirm(
       'Reset all demo data?\n\n' +
-      'This wipes the demo database and regenerates 12 months of synthetic ' +
+      'This wipes the demo database and regenerates two years of synthetic ' +
       'transactions, holdings, and balances. Anything you customized in the ' +
       'demo (categories, splits, business tags) will be lost.\n\n' +
       'Your real tuskledger.db is NOT affected.'
@@ -278,10 +284,13 @@ export default function App() {
   // Authenticated — render the app
   // Nav items are grouped into three sections separated by dividers.
   // { divider: true } entries render as a thin separator line.
+  // Agent Trading works on the real account in either mode, so the demo
+  // leaves it out (the API refuses it too, see require_real_auth).
   const navItems = [
     // ── Everyday ─────────────────────────────────────────
     { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
     { to: '/digest', icon: CalendarClock, label: 'Weekly Digest' },
+    { to: '/review', icon: ClipboardCheck, label: 'Monthly Review' },
     { to: '/spending', icon: BarChart3, label: 'Spending & Income' },
     { to: '/paychecks', icon: Wallet, label: 'Paychecks' },
     { to: '/transactions', icon: ArrowLeftRight, label: 'Transactions' },
@@ -290,18 +299,20 @@ export default function App() {
     { to: '/net-worth', icon: TrendingUp, label: 'Net Worth' },
     { to: '/loans', icon: CreditCard, label: 'Loans' },
     { to: '/retirement', icon: Compass, label: 'Retirement' },
+    { to: '/what-if', icon: Scale, label: 'What If' },
     // ── Tools ─────────────────────────────────────────────
     { divider: true },
     { to: '/cash-flow', icon: Waves, label: 'Cash Flow' },
     { to: '/bills-calendar', icon: CalendarDays, label: 'Bills Calendar' },
     { to: '/investments', icon: LineChart, label: 'Investments' },
     { to: '/trading-tax', icon: Receipt, label: 'Trading Tax' },
+    { to: '/tax-estimate', icon: Calculator, label: 'Tax Estimate' },
 
     { divider: true, label: 'Trading' },
     { to: '/research', icon: Gem, label: 'Research' },
     { to: '/signals', icon: Landmark, label: 'Signals' },
     { to: '/rotation', icon: Gauge, label: 'Rotation' },
-    { to: '/agent-trading', icon: Bot, label: 'Agent Trading' },
+    ...(authState.demo_mode ? [] : [{ to: '/agent-trading', icon: Bot, label: 'Agent Trading' }]),
 
     { divider: true },
     { to: '/insights', icon: Lightbulb, label: 'Insights' },
@@ -462,7 +473,7 @@ export default function App() {
             <button
               onClick={handleRefreshDemo}
               disabled={refreshingDemo}
-              title="Wipe and regenerate the demo dataset (12 months of fresh synthetic data anchored to today)."
+              title="Wipe and regenerate the demo dataset (two years of fresh synthetic data, up to today)."
               style={{
                 marginBottom: 8,
                 width: '100%',
@@ -615,6 +626,9 @@ export default function App() {
           <Route path="/loans" element={<Loans />} />
           <Route path="/retirement" element={<Retirement />} />
           <Route path="/tax-prep" element={<TaxPrepPack />} />
+          <Route path="/tax-estimate" element={<TaxEstimate />} />
+          <Route path="/what-if" element={<WhatIf />} />
+          <Route path="/review" element={<MonthlyReview />} />
           <Route path="/cash-flow" element={<CashFlow />} />
           <Route path="/bills-calendar" element={<CashFlowCalendar />} />
           <Route path="/investments" element={<Investments />} />
@@ -622,7 +636,7 @@ export default function App() {
           <Route path="/research" element={<Research />} />
           <Route path="/signals" element={<Signals />} />
           <Route path="/rotation" element={<Rotation />} />
-          <Route path="/agent-trading" element={<AgentTrading />} />
+          <Route path="/agent-trading" element={authState.demo_mode ? <Navigate to="/" replace /> : <AgentTrading />} />
           <Route path="/insights" element={<Insights />} />
           <Route path="/business" element={<BusinessPage />} />
           <Route path="/rules" element={<Rules />} />

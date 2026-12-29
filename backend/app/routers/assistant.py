@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_db, is_demo_session
 from app.services import assistant as asst
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
@@ -118,8 +118,11 @@ def assistant_feedback(body: FeedbackIn, db: Session = Depends(get_db)):
 
 
 @router.get("/feedback")
-def assistant_feedback_list():
-    """Open (un-resolved) down-thumb corrections awaiting your approval."""
+def assistant_feedback_list(db: Session = Depends(get_db)):
+    """Open (un-resolved) down-thumb corrections awaiting your approval.
+    Empty in demo mode: the log quotes real questions and answers."""
+    if is_demo_session(db):
+        return {"pending": []}
     from app.services import assistant_feedback as fb
     return {"pending": fb.pending()}
 
@@ -129,11 +132,12 @@ def assistant_feedback_review(
     days: int = Query(90, ge=1, le=3650),
     rating: str = Query("down", pattern="^(up|down|all)$"),
     format: str = Query("json", pattern="^(json|md)$"),
+    db: Session = Depends(get_db),
 ):
     """The review log: every flagged answer from the laptop AND the phone in the window, with what
     happened to it since. ``?format=md`` returns a Markdown document to paste into a review session."""
     from app.services import assistant_feedback as fb
-    items = fb.review(days=days, rating=rating)
+    items = [] if is_demo_session(db) else fb.review(days=days, rating=rating)
     if format == "md":
         return Response(content=fb.review_markdown(items), media_type="text/markdown; charset=utf-8")
     return {"count": len(items), "items": items}

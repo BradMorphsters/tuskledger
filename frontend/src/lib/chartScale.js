@@ -13,7 +13,7 @@
  * range by a fraction of its own span, then snap the bounds outward to
  * a round step so the gridlines stay readable. The result is that a
  * small move on a big balance fills the plot, and the axis still shows
- * human numbers rather than 872,036.77.
+ * human numbers rather than 512,345.67.
  *
  * Deliberately dependency-free (no React, no recharts) so it can be
  * unit-tested and run directly under node.

@@ -1,49 +1,47 @@
 /**
  * Opaque branded screen shared by the lock and the app-switcher shield.
- * Same mark as PairingScreen's BrandMark. Both users keep it in the same
- * spot, so the shield coming and going over the lock isn't noticeable.
+ * It uses the app icon's artwork and colours whatever the theme. Both users
+ * keep the mark in the same spot, so the shield coming and going over the
+ * lock isn't noticeable. It is dead centre, where the launch screen has it.
  */
 import type { ReactNode } from 'react';
+import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, Text, View } from 'react-native';
-import { makeStyles, space } from '../theme';
+import BrandLogo, { LOGO_SIZE } from '../components/BrandLogo';
+import { brandColors, space } from '../theme';
 
 export default function BrandCover({ footer }: { footer?: ReactNode }) {
-  const styles = useStyles();
   return (
     <View style={styles.fill}>
-      <View style={styles.badge}>
-        <Text style={styles.emoji} accessible={false} allowFontScaling={false}>🐘</Text>
-      </View>
-      <Text style={styles.wordmark} accessibilityRole="header">
-        Tusk <Text style={styles.gold}>Ledger</Text>
+      <StatusBar style="light" />
+      <BrandLogo />
+      {/* Both absolute, so neither moves the mark. */}
+      <Text style={styles.wordmark} accessibilityRole="header" allowFontScaling={false}>
+        Tusk <Text style={styles.mint}>Ledger</Text>
       </Text>
-      {/* Absolute, so its height never moves the mark. */}
       {footer ? <View style={styles.footer}>{footer}</View> : null}
     </View>
   );
 }
 
-const useStyles = makeStyles((t) => ({
+const styles = StyleSheet.create({
   fill: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: t.colors.bg,
+    backgroundColor: brandColors.bg,
   },
-  badge: {
-    width: 72,
-    height: 72,
-    borderRadius: 22,
-    backgroundColor: t.colors.accentBg,
-    borderWidth: 1,
-    borderColor: t.colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: space(3),
+  wordmark: {
+    position: 'absolute',
+    top: '50%',
+    marginTop: LOGO_SIZE / 2 + space(5),
+    fontSize: 30,
+    lineHeight: 36,
+    fontWeight: '800',
+    letterSpacing: -0.5,
+    color: brandColors.ivory,
   },
-  emoji: { fontSize: 34 },
-  wordmark: { fontSize: 26, fontWeight: '800', letterSpacing: -0.4, color: t.colors.text },
-  gold: { color: t.colors.accent },
+  mint: { color: brandColors.mint },
   footer: {
     position: 'absolute',
     left: space(6),
@@ -51,4 +49,4 @@ const useStyles = makeStyles((t) => ({
     bottom: space(16),
     alignItems: 'center',
   },
-}));
+});

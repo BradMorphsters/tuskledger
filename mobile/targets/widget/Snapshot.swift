@@ -74,13 +74,15 @@ extension WidgetSnapshot {
 /// What a widget has to say.
 enum WidgetContent {
   case figures(WidgetSnapshot)
-  /// "Hide amounts" is on in the app, which then writes no figures at all.
-  case hidden
+  /// "Hide amounts" is on in the app, which then writes no figures at all,
+  /// only when it last wrote: see `HiddenWidgetSnapshot` in snapshot.ts.
+  case hidden(updatedAt: String?)
   /// Never synced, unpaired, or no access to the App Group.
   case empty
 
   private struct Flags: Decodable {
     let amountsHidden: Bool?
+    let updatedAt: String?
   }
 
   static func read() -> WidgetContent {
@@ -91,7 +93,7 @@ enum WidgetContent {
     else { return .empty }
     let decoder = JSONDecoder()
     if let flags = try? decoder.decode(Flags.self, from: data), flags.amountsHidden == true {
-      return .hidden
+      return .hidden(updatedAt: flags.updatedAt)
     }
     if let snapshot = try? decoder.decode(WidgetSnapshot.self, from: data) {
       return .figures(snapshot)

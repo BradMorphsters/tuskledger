@@ -7,8 +7,8 @@
  *
  * - The App Group identifier MUST match what the main app declares in
  *   `app.json` (ios.entitlements) and what the `widget-bridge` module
- *   writes to. Mismatch = the widget reads nil and shows the
- *   placeholder forever.
+ *   writes to. Mismatch = the widget reads nil and says "Nothing
+ *   synced yet" forever.
  *
  * - The widget's bundle identifier is derived from the main app's
  *   bundle id (`com.tuskledger.mobile`) by appending `.widget`.

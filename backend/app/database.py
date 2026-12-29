@@ -75,6 +75,12 @@ def _is_demo_request(request: Optional[Request]) -> bool:
     return request.cookies.get("fintrack_mode") == "demo"
 
 
+def is_demo_session(db) -> bool:
+    """Is this session on the demo database? For code that also reads files
+    holding the owner's real data, which the cookie doesn't redirect."""
+    return demo_engine is not None and db.get_bind() is demo_engine
+
+
 def get_db(request: Request):
     """FastAPI dependency yielding a session against the right database.
 

@@ -19,8 +19,10 @@ struct WidgetEntryView: View {
   var body: some View {
     switch entry.content {
     case .figures(let snapshot): figures(snapshot).privacySensitive()
-    case .hidden: MessageView(title: "Amounts hidden", detail: "Turned on in Settings")
-    case .empty: MessageView(title: "Nothing synced yet", detail: "Open Tusk Ledger")
+    case .hidden(let updatedAt):
+      MessageView(title: "Amounts hidden", detail: "Open Tusk Ledger to view", updatedAt: updatedAt)
+    case .empty:
+      MessageView(title: "Nothing synced yet", detail: "Open Tusk Ledger to sync", updatedAt: nil)
     }
   }
 
@@ -42,6 +44,7 @@ private struct MessageView: View {
   @Environment(\.widgetFamily) private var family
   let title: String
   let detail: String
+  let updatedAt: String?
 
   var body: some View {
     switch family {
@@ -51,15 +54,27 @@ private struct MessageView: View {
       VStack(alignment: .leading) {
         Text(title).font(.headline)
         Text(detail).font(.caption)
+        if let updatedAt {
+          Text("Updated \(relativeSynced(updatedAt))").font(.caption2)
+        }
       }
     default:
       VStack(spacing: 4) {
+        Text("TUSK LEDGER")
+          .font(.system(size: 9, weight: .semibold))
+          .tracking(0.6)
+          .foregroundColor(mutedColor)
         Text(title)
           .font(.system(size: 14, weight: .semibold))
           .foregroundColor(.white)
         Text(detail)
           .font(.system(size: 11))
           .foregroundColor(mutedColor)
+        if let updatedAt {
+          Text("Updated \(relativeSynced(updatedAt))")
+            .font(.system(size: 9))
+            .foregroundColor(faintColor)
+        }
       }
       .multilineTextAlignment(.center)
     }

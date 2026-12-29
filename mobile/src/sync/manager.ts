@@ -21,6 +21,7 @@ import { applySync, getMeta, resetMirror, setMeta } from '../db/sqlite';
 import {
   AuthError,
   fetchInsights,
+  fetchManifest,
   fetchSync,
   NetworkError,
 } from './api';
@@ -28,8 +29,10 @@ import { clearInsights, storeInsights } from '../insights/store';
 import { refreshDocs } from '../docs/store';
 import { runAlertsAfterSync } from '../alerts/scheduler';
 import { clearFlags, flushFlags } from '../ask/flags';
+import { forgetMiss } from './connect';
 import {
   clearAllPairing,
+  clearCursor,
   loadCursor,
   loadPairedHost,
   loadToken,
@@ -105,8 +108,9 @@ export async function hydrateLastSyncedAt(): Promise<void> {
 /**
  * Sync now. Returns the same promise across overlapping calls.
  *
- * `force=true` is a "Resync from scratch" — wipes the local mirror
- * and pulls everything. Used by the Settings button. Default `false`
+ * `force=true` is a "Resync from scratch": pulls everything, and replaces
+ * the local mirror when the first page has arrived, so that without a
+ * connection the old copy stays. Used by the Settings button. Default `false`
  * does an incremental delta from the persisted cursor.
  */
 export async function syncNow(force = false): Promise<void> {
@@ -132,6 +136,7 @@ export async function syncNow(force = false): Promise<void> {
     }
     store.setStatus('syncing');
     store.setError(null);
+    forgetMiss();
     try {
       let since = force ? null : await loadCursor();
       let isFirstPage = true;
@@ -143,6 +148,9 @@ export async function syncNow(force = false): Promise<void> {
           since,
           full: force && isFirstPage ? true : undefined,
         });
+        // The first page replaces the mirror. If a later one fails, the next
+        // sync must start over; from the old cursor it would skip the rest.
+        if (resp.full && isFirstPage) await clearCursor();
         await applySync(
           resp.accounts,
           resp.transactions,
@@ -214,6 +222,8 @@ export async function syncNow(force = false): Promise<void> {
       } catch (e) {
         if (__DEV__) console.warn('[insights] fetch failed:', e);
       }
+      // Learns the laptop's Tailscale address, for the next time we're out.
+      fetchManifest().catch(() => {});
       // The secondary screens' documents, at most every 15 minutes. Not
       // awaited: nothing below needs them, and it never throws.
       refreshDocs();

@@ -1,9 +1,10 @@
 """Generate a fresh tuskledger_demo.db populated with realistic synthetic data
 for the Alex Carter household persona.
 
-12 months of transactions across multiple "connected" institutions, holdings,
+Two years of transactions across multiple "connected" institutions, holdings,
 mortgage detail, recurring subscriptions, budgets, categorization rules,
-and a weekly net-worth history.
+and a daily net-worth history. demo_history.py works the history out so that
+balances, transactions, trades and net worth agree with each other.
 
 All data is synthetic. Merchant names are real public companies (Starbucks,
 Costco, Netflix, etc.) — those are public information and add realism — but
@@ -27,10 +28,8 @@ Importable functions:
 from __future__ import annotations
 
 import argparse
-import calendar
-import random
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 # Allow `python app/scripts/seed_demo.py` invocation in addition to the
@@ -63,6 +62,8 @@ from app.models import (
     TransferRule,
     User,
 )
+from app.scripts import demo_history
+from app.scripts.demo_history import LoanTerms, History, shift_month
 from app.models.subscription_rule import KIND_FORCE_SUB, KIND_FORCE_NOT_SUB
 from app.services.amortization import compute_pi_payment
 from app.services.auth_service import generate_totp_secret, hash_password
@@ -70,25 +71,27 @@ from app.utils import utcnow
 
 
 # ─── Seed configuration ──────────────────────────────────────────────
-TODAY = date.today()
-RNG = random.Random(20260425)  # Deterministic-ish across runs
+TODAY = date.today()      # moved on by set_today() each time the demo is seeded
 
-# Mortgage: a 30-year fixed taken out two years ago. The servicer's
+# Mortgage: a 30-year fixed taken out almost four years ago. The servicer's
 # monthly payment includes escrow (property tax + insurance), as real
 # ones do, so the Loans page can split P&I from escrow. The balance is
-# what this loan's own schedule leaves after two years.
+# what this loan's own schedule leaves after MORTGAGE_PAID_MONTHS payments.
 MORTGAGE_ORIGINAL = 292_500.00
 MORTGAGE_RATE = 0.06125
 MORTGAGE_TERM_MONTHS = 360
+MORTGAGE_PAID_MONTHS = 46
 MORTGAGE_ESCROW = 418.40
 MORTGAGE_PI = round(compute_pi_payment(MORTGAGE_ORIGINAL, MORTGAGE_RATE, MORTGAGE_TERM_MONTHS), 2)
 MORTGAGE_PAYMENT = round(MORTGAGE_PI + MORTGAGE_ESCROW, 2)
 
 # HELOC: variable rate, paying a bit more than interest during the draw.
+HELOC_BALANCE = 42318.77
 HELOC_RATE = 0.0825
 HELOC_PAYMENT = 450.00
 
 # Auto loan: stored terms on the manual liability.
+AUTO_BALANCE = 21436.52
 AUTO_RATE = 0.0649
 AUTO_PAYMENT = 489.00
 
@@ -109,128 +112,43 @@ STUDENT_LOAN_PAYMENT = round(sum(p["payment"] for p in STUDENT_LOAN_PIECES), 2)
 CLOSED_SAVINGS_CLOSED_ON = TODAY - timedelta(days=42)
 CLOSED_SAVINGS_FINAL = 3180.22
 
-
-def jitter(base: float, spread: float = 0.15) -> float:
-    """Add ±spread% noise to an amount to make repeated charges look real."""
-    return round(base * (1 + RNG.uniform(-spread, spread)), 2)
+HOME_VALUE = 425000.00
 
 
-def random_day_in_month(y: int, m: int, weekday_bias: bool = False) -> date:
-    """Random day of month. weekday_bias=True biases toward Mon-Fri."""
-    last = calendar.monthrange(y, m)[1]
-    for _ in range(20):
-        d = RNG.randint(1, last)
-        candidate = date(y, m, d)
-        if not weekday_bias or candidate.weekday() < 5:
-            return candidate
-    return date(y, m, RNG.randint(1, last))
+def set_today() -> None:
+    """The backend runs for days at a time, and importing this file fixes
+    TODAY. Without this, "Refresh demo data" would end at the last restart."""
+    global TODAY, CLOSED_SAVINGS_CLOSED_ON
+    TODAY = date.today()
+    CLOSED_SAVINGS_CLOSED_ON = TODAY - timedelta(days=42)
 
 
-def months_back_iter(n: int):
-    """Yield (year, month) tuples for the last n months including current."""
-    y, m = TODAY.year, TODAY.month
-    out = []
-    for _ in range(n):
-        out.append((y, m))
-        m -= 1
-        if m == 0:
-            m = 12
-            y -= 1
-    return list(reversed(out))
+def mortgage_balance() -> float:
+    from app.services.debt_plan import _balance_after
+    return round(_balance_after(MORTGAGE_ORIGINAL, MORTGAGE_RATE, MORTGAGE_PI, MORTGAGE_PAID_MONTHS), 2)
 
 
-# ═════════════════════════════════════════════════════════════════════
-#   Static catalog of merchants used during synthetic txn generation.
-# ═════════════════════════════════════════════════════════════════════
-
-# Recurring monthly debits (mortgage and auto loan are special-cased).
-# Optional `active_months` makes a merchant seasonal — TruGreen lawn care
-# only posts April–October in Michigan.
-RECURRING_BILLS = [
-    # (day, name, amount, category, account_pref, active_months_or_None)
-    (5,  "Apple Music",        10.99, "Subscriptions",      "chase_cc",    None),
-    (10, "Adobe Creative Cloud", 59.99, "Subscriptions",     "chase_cc",    None),
-    (12, "Comcast Internet",   89.99, "Bills & Utilities",  "wf_checking", None),
-    (15, "Verizon Wireless",  120.00, "Bills & Utilities",  "wf_checking", None),
-    (16, "Consumers Energy",  175.00, "Bills & Utilities",  "wf_checking", None),
-    (18, "Netflix",            15.99, "Subscriptions",      "chase_cc",    None),
-    (20, "Spotify",            11.99, "Subscriptions",      "chase_cc",    None),
-    (22, "TruGreen",           87.99, "Home",               "wf_checking", [4, 5, 6, 7, 8, 9, 10]),
-    (25, "Planet Fitness",     35.00, "Personal Care",      "chase_cc",    None),
-    (27, "Disney Plus",        13.99, "Subscriptions",      "chase_cc",    None),
-]
-
-# Variable spending — pulled from these distributions each month
-COSTCO_TRIPS_PER_MONTH = (3, 5)        # min, max
-WHOLE_FOODS_TRIPS = (3, 5)
-STARBUCKS_TRIPS = (8, 14)
-RESTAURANT_TRIPS = (8, 12)
-AMAZON_ORDERS = (5, 9)
-TARGET_TRIPS = (2, 4)
-GAS_FILLUPS = (3, 5)
-RIDESHARE_TRIPS = (1, 4)
-
-RESTAURANTS = [
-    ("Chipotle", 14, 22, "Restaurants"),
-    ("Panera Bread", 11, 19, "Restaurants"),
-    ("Olive Garden", 38, 78, "Restaurants"),
-    ("Buffalo Wild Wings", 28, 65, "Restaurants"),
-    ("Local Cantina", 45, 110, "Restaurants"),
-    ("Texas Roadhouse", 48, 95, "Restaurants"),
-    ("DoorDash", 22, 65, "Restaurants"),
-    ("Pizza Hut", 22, 48, "Restaurants"),
-    ("Five Guys", 18, 35, "Restaurants"),
-    ("Sushi Sasa", 55, 130, "Restaurants"),
-]
-
-GAS_STATIONS = [
-    ("Shell", 38, 62, "Gas & Fuel"),
-    ("Marathon", 35, 58, "Gas & Fuel"),
-    ("BP", 40, 60, "Gas & Fuel"),
-    ("Speedway", 36, 56, "Gas & Fuel"),
-]
-
-AMAZON_RANGES = [
-    (15, 45, "Shopping"),
-    (45, 95, "Shopping"),
-    (95, 220, "Shopping"),
-]
-
-TARGET_RANGES = [(40, 120, "Shopping"), (60, 180, "Shopping")]
-
-ENTERTAINMENT_OCCASIONAL = [
-    ("AMC Theatres", 24, 48, "Entertainment"),
-    ("Steam", 19, 60, "Entertainment"),
-    ("Spotify", 11.99, 11.99, "Subscriptions"),  # extra family-plan upgrade
-    ("Topgolf", 45, 110, "Entertainment"),
-]
-
-TRAVEL_TRIPS = [
-    # Spread across the 12-month window — only fire for these months
-    # (offset from TODAY in months back, list of (merchant, amount, category))
-    (10, [  # ~10 months ago
-        ("Delta Air Lines", 412.40, "Travel"),
-        ("Airbnb", 845.00, "Travel"),
-        ("Uber *Trip", 38.50, "Transportation"),
-    ]),
-    (4, [   # ~4 months ago
-        ("SpringHill Suites by Marriott", 287.00, "Travel"),
-        ("Delta Air Lines", 198.50, "Travel"),
-    ]),
-    (1, [   # last month
-        ("Airbnb", 1836.93, "Travel"),
-        ("SpringHill Suites by Marriott", 29.00, "Travel"),
-    ]),
-]
-
-# December gift bump
-HOLIDAY_GIFTS = [
-    ("Best Buy", 245.00, "Shopping"),
-    ("Etsy", 89.50, "Shopping"),
-    ("Amazon.com", 178.99, "Shopping"),
-    ("Target", 134.20, "Shopping"),
-    ("Macy's", 215.00, "Shopping"),
-]
+def make_history() -> History:
+    """What happened over the last two years, up to today."""
+    return demo_history.build_history(
+        TODAY,
+        loans={
+            "wf_mortgage": [LoanTerms(mortgage_balance(), MORTGAGE_RATE, MORTGAGE_PI, 1)],
+            "wf_heloc": [LoanTerms(HELOC_BALANCE, HELOC_RATE, HELOC_PAYMENT, 10)],
+            "auto_loan": [LoanTerms(AUTO_BALANCE, AUTO_RATE, AUTO_PAYMENT, 7)],
+            "student_loan": [LoanTerms(p["balance"], p["rate"], p["payment"], 22) for p in STUDENT_LOAN_PIECES],
+        },
+        # Mortgage, auto and student loan payments count as spending; a HELOC
+        # payment is a transfer. Same rule as services/transfer_detector.
+        loan_payments=[
+            (1, "WF HOME MTG AUTO PAY", "Wells Fargo Mortgage", MORTGAGE_PAYMENT, False),
+            (7, "HYUNDAI MOTOR FINANCE", "Hyundai Motor Finance", AUTO_PAYMENT, False),
+            (10, "WF HELOC PAYMENT", "Wells Fargo HELOC", HELOC_PAYMENT, True),
+            (22, "NELNET STUDENT LN", "Nelnet", STUDENT_LOAN_PAYMENT, False),
+        ],
+        home_value=HOME_VALUE,
+        closed_savings=(CLOSED_SAVINGS_CLOSED_ON, CLOSED_SAVINGS_FINAL),
+    )
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -253,22 +171,24 @@ def seed_database(db: Session) -> dict:
 
     Returns a small summary dict the caller can log or surface to the UI.
     """
+    set_today()
     wipe_all_rows(db)
+    history = make_history()
 
     seed_user(db)
     businesses = seed_businesses(db)
     items = seed_plaid_items(db)
-    accounts = seed_accounts(db, items)
+    accounts = seed_accounts(db, items, history)
     seed_mortgage_detail(db, accounts)
-    seed_credit_card_details(db, accounts)
+    seed_credit_card_details(db, accounts, history)
     manual_assets = seed_manual_assets(db, accounts)
-    securities = seed_securities(db)
-    seed_holdings(db, accounts, securities)
+    securities = seed_securities(db, history)
+    holding_count = seed_holdings(db, accounts, securities, history)
     # Investment buy/sell history — feeds the Trading Tax page (FIFO
     # matcher, wash-sale calculator, harvest finder, Form 8949 export).
     # Without this seed the page renders all the chrome but every
     # section says '0 closed positions'.
-    inv_txn_count = seed_investment_transactions(db, accounts, securities)
+    inv_txn_count = seed_investment_transactions(db, accounts, securities, history)
     seed_category_rules(db)
     seed_business_rules(db, businesses)
     # Subscription-rule overrides — manual force-tag / force-not-tag
@@ -277,32 +197,20 @@ def seed_database(db: Session) -> dict:
     seed_subscription_rules(db)
     seed_budgets(db)
     seed_savings_goals(db, accounts)
-    txn_count = seed_transactions(db, accounts, businesses)
-    # Anomaly-triggering recent transactions: a brand-new merchant + a
-    # large transaction at an existing one. Inserted after the main seed
-    # so they land within the last 14 days regardless of the month
-    # generator's loop boundaries.
-    seed_anomaly_demo_transactions(db, accounts)
-    # Annual / one-time predictable expenses (property tax, auto reg,
-    # car maintenance) so the Cash Flow Forecast surfaces something
-    # beyond the monthly recurring bill set.
-    seed_annual_one_time_expenses(db, accounts)
+    txn_count = seed_transactions(db, accounts, businesses, history)
     # Sprinkle a handful of free-text notes on existing transactions so
     # the new TransactionDrawer notes field has examples to show.
     seed_transaction_notes(db)
-    # Closed account with history, refunds that net against spending, and
-    # a per-payee transfer rule.
-    seed_closed_account_history(db, accounts)
-    seed_refunds(db, accounts)
     seed_transfer_rules(db)
-    seed_net_worth_snapshots(db, accounts, manual_assets)
+    seed_net_worth_snapshots(db, accounts, manual_assets, history)
     db.commit()
+    seed_tax_estimate_answers(db)
 
     return {
         "accounts": len(accounts),
         "manual_assets": len(manual_assets),
         "transactions": txn_count,
-        "holdings": 7,  # 4 Robinhood + 3 Fidelity, fixed in seed_holdings
+        "holdings": holding_count,
         "investment_transactions": inv_txn_count,
         "securities": len(securities),
         "category_rules": 10,        # see seed_category_rules
@@ -310,6 +218,33 @@ def seed_database(db: Session) -> dict:
         "subscription_rules": 2,     # see seed_subscription_rules
         "savings_goals": 3,          # see seed_savings_goals
     }
+
+
+def seed_tax_estimate_answers(db: Session) -> None:
+    """W-2 figures for the Tax Estimate page, which a bank feed can't supply.
+    Made up to sit beside the demo's paychecks. A visitor's own edits to the
+    demo are left alone."""
+    import json
+
+    from app.services import plan_inputs
+
+    if plan_inputs.load(db, "tax_estimate")[0]:
+        return
+    this_year = date.today().year
+    years = {}
+    for back in (1, 0):
+        scale = 1.03 ** -back
+        years[str(this_year - back)] = {
+            "filing": "mfj",
+            "earners": [
+                {"label": "Alex", "wages": round(108000 * scale), "federal_withheld": round(11400 * scale),
+                 "state_withheld": round(4300 * scale)},
+                {"label": "Partner", "wages": round(61000 * scale), "federal_withheld": round(5600 * scale),
+                 "state_withheld": round(2450 * scale)},
+            ],
+            "children": 1,
+        }
+    plan_inputs.save(db, "tax_estimate", json.dumps({"years": years}).encode())
 
 
 def main(output_path: str) -> None:
@@ -345,7 +280,7 @@ def seed_user(db) -> User:
     )
     db.add(user)
     db.flush()
-    print(f"User: demo / demo123")
+    print("User: demo / demo123")
     return user
 
 
@@ -385,7 +320,7 @@ def seed_plaid_items(db) -> dict:
 
 
 # ─── Accounts ─────────────────────────────────────────────────────────
-def seed_accounts(db, items: dict) -> dict:
+def seed_accounts(db, items: dict, history: History) -> dict:
     """Create the realistic mix:
       - Wells Fargo: checking, savings, mortgage
       - Chase: Sapphire credit card
@@ -394,6 +329,7 @@ def seed_accounts(db, items: dict) -> dict:
     Returns dict keyed by short name.
     """
     accts = {}
+    balance = {key: by_day[TODAY] for key, by_day in history.balances.items()}
 
     accts["wf_checking"] = Account(
         plaid_account_id="demo_acct_wf_chk",
@@ -404,22 +340,22 @@ def seed_accounts(db, items: dict) -> dict:
         subtype="checking",
         institution_name="Wells Fargo",
         mask="4521",
-        current_balance=8420.55,
-        available_balance=8420.55,
+        current_balance=balance["wf_checking"],
+        available_balance=balance["wf_checking"],
         balance_as_of=TODAY,
     )
 
     accts["wf_savings"] = Account(
         plaid_account_id="demo_acct_wf_sav",
         plaid_item_id=items["wf"].id,
-        name="Way2Save Savings",
+        name="Platinum Savings",
         custom_name="Emergency Savings",
         type="depository",
         subtype="savings",
         institution_name="Wells Fargo",
         mask="7733",
-        current_balance=22810.13,
-        available_balance=22810.13,
+        current_balance=balance["wf_savings"],
+        available_balance=balance["wf_savings"],
         balance_as_of=TODAY,
     )
 
@@ -433,7 +369,7 @@ def seed_accounts(db, items: dict) -> dict:
         subtype="mortgage",
         institution_name="Wells Fargo",
         mask="8270",
-        current_balance=0.0,  # set below from the loan's own schedule
+        current_balance=balance["wf_mortgage"],
         available_balance=None,
         balance_as_of=TODAY,
     )
@@ -447,16 +383,12 @@ def seed_accounts(db, items: dict) -> dict:
         subtype="credit card",
         institution_name="Chase",
         mask="9012",
-        current_balance=1847.30,
-        available_balance=13152.70,
+        current_balance=balance["chase_cc"],
+        available_balance=round(15000 - balance["chase_cc"], 2),
         balance_as_of=TODAY,
     )
 
-    # Apple Card is manual — updated via monthly statement. Seed its
-    # balance_as_of to ~2 months ago so the new monthly-cadence stale
-    # check correctly flags it as "previous month statement overdue"
-    # — useful for demoing StaleBalanceAlert on the manual cadence.
-    apple_card_as_of = TODAY.replace(day=1) - timedelta(days=20)
+    # Apple Card is manual: imported from its monthly statement.
     accts["apple_card"] = Account(
         plaid_account_id=None,
         plaid_item_id=None,  # manual
@@ -466,9 +398,9 @@ def seed_accounts(db, items: dict) -> dict:
         subtype="credit card",
         institution_name="Goldman Sachs",
         mask="0007",
-        current_balance=642.18,
+        current_balance=balance["apple_card"],
         available_balance=None,
-        balance_as_of=apple_card_as_of,
+        balance_as_of=TODAY,
     )
 
     accts["robinhood"] = Account(
@@ -480,8 +412,8 @@ def seed_accounts(db, items: dict) -> dict:
         subtype="brokerage",
         institution_name="Robinhood",
         mask="2244",
-        current_balance=18250.40,
-        available_balance=613.20,
+        current_balance=balance["robinhood"],
+        available_balance=history.positions["robinhood"]["CASH"].quantity,
         balance_as_of=TODAY,
     )
 
@@ -494,8 +426,8 @@ def seed_accounts(db, items: dict) -> dict:
         subtype="401k",
         institution_name="Fidelity",
         mask="9988",
-        current_balance=94800.00,
-        available_balance=3575.00,
+        current_balance=balance["fidelity_401k"],
+        available_balance=None,
         balance_as_of=TODAY,
         tax_bucket="tax_deferred",
     )
@@ -514,8 +446,8 @@ def seed_accounts(db, items: dict) -> dict:
         subtype="home equity",
         institution_name="Wells Fargo",
         mask="6612",
-        current_balance=42500.00,
-        available_balance=57500.00,  # $100k line, $42.5k drawn
+        current_balance=balance["wf_heloc"],
+        available_balance=round(100000 - balance["wf_heloc"], 2),
         balance_as_of=TODAY,
     )
 
@@ -549,8 +481,8 @@ def seed_accounts(db, items: dict) -> dict:
         subtype="hsa",
         institution_name="HealthEquity",
         mask="0042",
-        current_balance=14250.00,
-        available_balance=14250.00,
+        current_balance=balance["healthequity_hsa"],
+        available_balance=history.positions["healthequity_hsa"]["CASH"].quantity,
         balance_as_of=TODAY,
         tax_bucket="hsa",
     )
@@ -568,15 +500,11 @@ def seed_accounts(db, items: dict) -> dict:
         subtype="ira",
         institution_name="Fidelity",
         mask="7711",
-        current_balance=38400.00,
-        available_balance=38400.00,
+        current_balance=balance["fidelity_roth"],
+        available_balance=None,
         balance_as_of=TODAY,
         tax_bucket="roth",
     )
-
-    from app.services.debt_plan import _balance_after
-    accts["wf_mortgage"].current_balance = round(_balance_after(
-        MORTGAGE_ORIGINAL, MORTGAGE_RATE, MORTGAGE_PI, 23), 2)
 
     for a in accts.values():
         db.add(a)
@@ -588,6 +516,12 @@ def seed_accounts(db, items: dict) -> dict:
 # ─── Liability detail ────────────────────────────────────────────────
 def seed_mortgage_detail(db, accounts: dict) -> None:
     mtg = accounts["wf_mortgage"]
+    # This year's payments so far (one on the 1st of each month).
+    ytd_interest, owed = 0.0, mortgage_balance()
+    for _ in range(TODAY.month):
+        owed = (owed + MORTGAGE_PI) / (1 + MORTGAGE_RATE / 12)
+        ytd_interest += owed * MORTGAGE_RATE / 12
+    ytd_interest = round(ytd_interest, 2)
     detail = MortgageDetail(
         account_id=mtg.id,
         account_number="****8270",
@@ -595,16 +529,16 @@ def seed_mortgage_detail(db, accounts: dict) -> None:
         interest_rate_type="fixed",
         loan_term="30y",
         loan_type_description="Conventional",
-        origination_date=TODAY - timedelta(days=730),
+        origination_date=date(*shift_month(TODAY.year, TODAY.month, -MORTGAGE_PAID_MONTHS), 12),
         origination_principal_amount=MORTGAGE_ORIGINAL,
-        maturity_date=TODAY + timedelta(days=365 * 28),
+        maturity_date=date(*shift_month(TODAY.year, TODAY.month, MORTGAGE_TERM_MONTHS - MORTGAGE_PAID_MONTHS), 1),
         # Servicers report the total payment, escrow included.
         next_monthly_payment=MORTGAGE_PAYMENT,
-        next_payment_due_date=date(TODAY.year, TODAY.month, 1) + timedelta(days=32),
+        next_payment_due_date=date(*shift_month(TODAY.year, TODAY.month, 1), 1),
         last_payment_amount=MORTGAGE_PAYMENT,
         last_payment_date=date(TODAY.year, TODAY.month, 1),
-        ytd_interest_paid=4820.10,
-        ytd_principal_paid=2156.80,
+        ytd_interest_paid=ytd_interest,
+        ytd_principal_paid=round(MORTGAGE_PI * TODAY.month - ytd_interest, 2),
         escrow_balance=2415.00,
         has_pmi=False,
         has_prepayment_penalty=False,
@@ -624,41 +558,29 @@ def seed_mortgage_detail(db, accounts: dict) -> None:
         interest_rate_type="variable",
         loan_type_description="Home equity line of credit",
         next_monthly_payment=HELOC_PAYMENT,
-        next_payment_due_date=date(TODAY.year, TODAY.month, 1) + timedelta(days=40),
+        next_payment_due_date=date(*shift_month(TODAY.year, TODAY.month, 0 if TODAY.day < 10 else 1), 10),
         last_payment_amount=HELOC_PAYMENT,
-        last_payment_date=date(TODAY.year, TODAY.month, 1) + timedelta(days=9),
+        last_payment_date=date(*shift_month(TODAY.year, TODAY.month, -1 if TODAY.day < 10 else 0), 10),
         has_pmi=False,
         has_prepayment_penalty=False,
     ))
 
 
-def seed_credit_card_details(db, accounts: dict) -> None:
-    chase = accounts["chase_cc"]
-    apple = accounts["apple_card"]
-
-    db.add(CreditCardDetail(
-        account_id=chase.id,
-        aprs=[{"apr_percentage": 22.99, "apr_type": "purchase_apr", "balance_subject_to_apr": 0.0}],
-        is_overdue=False,
-        last_statement_balance=1847.30,
-        last_statement_issue_date=TODAY - timedelta(days=12),
-        last_payment_amount=2150.00,
-        last_payment_date=TODAY - timedelta(days=18),
-        minimum_payment_amount=35.00,
-        next_payment_due_date=TODAY + timedelta(days=8),
-    ))
-
-    db.add(CreditCardDetail(
-        account_id=apple.id,
-        aprs=[{"apr_percentage": 19.24, "apr_type": "purchase_apr", "balance_subject_to_apr": 0.0}],
-        is_overdue=False,
-        last_statement_balance=642.18,
-        last_statement_issue_date=TODAY - timedelta(days=6),
-        last_payment_amount=412.00,
-        last_payment_date=TODAY - timedelta(days=14),
-        minimum_payment_amount=25.00,
-        next_payment_due_date=TODAY + timedelta(days=15),
-    ))
+def seed_credit_card_details(db, accounts: dict, history: History) -> None:
+    for key, apr in (("chase_cc", 22.99), ("apple_card", 19.24)):
+        statement = history.statements[key]
+        paid_on, paid = statement["paid"]
+        db.add(CreditCardDetail(
+            account_id=accounts[key].id,
+            aprs=[{"apr_percentage": apr, "apr_type": "purchase_apr", "balance_subject_to_apr": 0.0}],
+            is_overdue=False,
+            last_statement_balance=statement["balance"],
+            last_statement_issue_date=statement["closed"],
+            last_payment_amount=paid,
+            last_payment_date=paid_on,
+            minimum_payment_amount=min(35.00, statement["balance"]),
+            next_payment_due_date=statement["due"],
+        ))
 
 
 # ─── Manual assets/liabilities ───────────────────────────────────────
@@ -667,7 +589,7 @@ def seed_manual_assets(db, accounts: dict) -> dict:
         name="Maple Hollow home",
         side="asset",
         type="real_estate",
-        current_value=425000.00,
+        current_value=HOME_VALUE,
         value_as_of=TODAY - timedelta(days=10),
         notes="Zestimate as of last check",
         address_street="1428 Maple Hollow Lane",
@@ -681,7 +603,7 @@ def seed_manual_assets(db, accounts: dict) -> dict:
         name="Hyundai Tucson auto loan",
         side="liability",
         type="auto_loan",
-        current_value=21500.00,
+        current_value=AUTO_BALANCE,
         value_as_of=TODAY - timedelta(days=4),
         notes="Hyundai Motor Finance · 6.49% APR",
         interest_rate=AUTO_RATE,
@@ -706,106 +628,59 @@ def seed_manual_assets(db, accounts: dict) -> dict:
 
 
 # ─── Securities & holdings ───────────────────────────────────────────
-def seed_securities(db) -> dict:
-    """Create Security rows for the holdings we'll attach. A few real index
-    funds and a handful of stocks — fake CUSIPs but realistic tickers."""
+def seed_securities(db, history: History) -> dict:
+    """Create Security rows for the holdings we'll attach: real tickers at
+    made-up prices (see demo_history.PRICE_PINS)."""
     secs = {}
     catalog = [
-        # (key, ticker, name, type, price)
-        ("FXAIX", "FXAIX", "Fidelity 500 Index", "mutual fund", 185.50),
-        ("FZROX", "FZROX", "Fidelity ZERO Total Market Index", "mutual fund", 21.80),
-        ("VBTLX", "VBTLX", "Vanguard Total Bond Market Index", "mutual fund", 9.85),
-        ("VOO",   "VOO",   "Vanguard S&P 500 ETF", "etf", 487.50),
-        ("AAPL",  "AAPL",  "Apple Inc.", "equity", 238.40),
-        ("MSFT",  "MSFT",  "Microsoft Corp.", "equity", 452.10),
-        ("NVDA",  "NVDA",  "NVIDIA Corp.", "equity", 145.20),
+        # (ticker, name, type)
+        ("FXAIX", "Fidelity 500 Index", "mutual fund"),
+        ("FZROX", "Fidelity ZERO Total Market Index", "mutual fund"),
+        ("VBTLX", "Vanguard Total Bond Market Index", "mutual fund"),
+        ("VOO",   "Vanguard S&P 500 ETF", "etf"),
+        ("AAPL",  "Apple Inc.", "equity"),
+        ("MSFT",  "Microsoft Corp.", "equity"),
+        ("NVDA",  "NVIDIA Corp.", "equity"),
+        ("F",     "Ford Motor Co.", "equity"),
+        ("CASH",  "U S Dollar", "cash"),
     ]
-    for key, ticker, name, type_, price in catalog:
+    for ticker, name, type_ in catalog:
         sec = Security(
-            plaid_security_id=f"demo_sec_{key.lower()}",
-            ticker_symbol=ticker,
+            plaid_security_id=f"demo_sec_{ticker.lower()}",
+            ticker_symbol="CUR:USD" if ticker == "CASH" else ticker,
             name=name,
             type=type_,
             iso_currency_code="USD",
-            close_price=price,
+            close_price=history.prices.on(ticker, TODAY),
             close_price_as_of=utcnow(),
-            is_cash_equivalent=False,
+            is_cash_equivalent=ticker == "CASH",
         )
         db.add(sec)
-        secs[key] = sec
+        secs[ticker] = sec
     db.flush()
     return secs
 
 
-def seed_holdings(db, accounts: dict, securities: dict) -> None:
-    rh = accounts["robinhood"]
-    fid = accounts["fidelity_401k"]
-
-    # Robinhood — small individual stock account
-    for key, qty in [("VOO", 18), ("AAPL", 22), ("MSFT", 8), ("NVDA", 22)]:
-        sec = securities[key]
-        db.add(Holding(
-            account_id=rh.id,
-            plaid_security_id=sec.plaid_security_id,
-            quantity=qty,
-            institution_price=sec.close_price,
-            institution_price_as_of=utcnow(),
-            institution_value=round(qty * sec.close_price, 2),
-            cost_basis=round(qty * sec.close_price * RNG.uniform(0.78, 0.95), 2),
-            iso_currency_code="USD",
-        ))
-
-    # Fidelity 401(k) — index-fund heavy
-    for key, qty in [("FXAIX", 95.234), ("FZROX", 1480.891), ("VBTLX", 380.234)]:
-        sec = securities[key]
-        db.add(Holding(
-            account_id=fid.id,
-            plaid_security_id=sec.plaid_security_id,
-            quantity=qty,
-            institution_price=sec.close_price,
-            institution_price_as_of=utcnow(),
-            institution_value=round(qty * sec.close_price, 2),
-            cost_basis=round(qty * sec.close_price * RNG.uniform(0.65, 0.88), 2),
-            iso_currency_code="USD",
-        ))
-
-    # HSA — invested in a single S&P index fund. Most HealthEquity
-    # users invest the portion above the cash sweep minimum; modeled
-    # here as a single FXAIX position so the Investments page surfaces
-    # the HSA's allocation under the asset-class breakdown.
-    hsa = accounts.get("healthequity_hsa")
-    if hsa is not None:
-        sec = securities["FXAIX"]
-        # ~$12k invested out of $14.25k (rest in cash sweep at the brokerage)
-        qty = round(12000 / sec.close_price, 3)
-        db.add(Holding(
-            account_id=hsa.id,
-            plaid_security_id=sec.plaid_security_id,
-            quantity=qty,
-            institution_price=sec.close_price,
-            institution_price_as_of=utcnow(),
-            institution_value=round(qty * sec.close_price, 2),
-            cost_basis=round(qty * sec.close_price * RNG.uniform(0.7, 0.9), 2),
-            iso_currency_code="USD",
-        ))
-
-    # Roth IRA — also a couple of broad index positions so the bucket
-    # isn't empty and the Investments page allocation chart includes it.
-    roth = accounts.get("fidelity_roth")
-    if roth is not None:
-        for key, dollars in [("VOO", 25000), ("FXAIX", 13400)]:
-            sec = securities[key]
-            qty = round(dollars / sec.close_price, 3)
+def seed_holdings(db, accounts: dict, securities: dict, history: History) -> int:
+    """Where two years of buying left each account. Values add up to the
+    account balances."""
+    count = 0
+    for key, positions in history.positions.items():
+        for ticker, pos in positions.items():
+            sec = securities[ticker]
             db.add(Holding(
-                account_id=roth.id,
+                account_id=accounts[key].id,
                 plaid_security_id=sec.plaid_security_id,
-                quantity=qty,
+                quantity=pos.quantity,
                 institution_price=sec.close_price,
                 institution_price_as_of=utcnow(),
-                institution_value=round(qty * sec.close_price, 2),
-                cost_basis=round(qty * sec.close_price * RNG.uniform(0.7, 0.92), 2),
+                institution_value=round(pos.quantity * sec.close_price, 2),
+                cost_basis=pos.cost,
                 iso_currency_code="USD",
             ))
+            count += 1
+    db.flush()
+    return count
 
 
 # ─── Business tagging rules ──────────────────────────────────────────
@@ -828,38 +703,34 @@ def seed_business_rules(db, businesses: dict) -> None:
 
 # ─── Savings goals ───────────────────────────────────────────────────
 def seed_savings_goals(db, accounts: dict) -> None:
-    """Three goals exercising different shapes:
-      - Emergency fund: tracks the savings account balance directly.
-      - Vacation fund: manually tracked dollar amount (not tied to an
-        account — user enters progress by hand).
-      - House down payment: long-horizon, multi-account.
-    """
+    """Three goals exercising different shapes: one tracking a savings
+    account, one kept by hand, one drawing on two accounts."""
     db.add(SavingsGoal(
         name="Emergency Fund",
-        target_amount=20000.00,
-        target_date=TODAY + timedelta(days=180),
+        target_amount=55000.00,
+        target_date=date(TODAY.year + 1, 12, 31),
         goal_type="emergency",
-        notes="3-month expenses cushion",
+        notes="Six months of expenses",
         source_account_ids=[accounts["wf_savings"].id],
         manual_current_amount=None,
         is_active=1,
     ))
     db.add(SavingsGoal(
-        name="Hawaii 2027",
+        name="Hawaii trip",
         target_amount=6500.00,
-        target_date=date(2027, 6, 1),
+        target_date=date(*shift_month(TODAY.year, TODAY.month, 9), 1),
         goal_type="custom",
         notes="Flights + Airbnb + activities",
         source_account_ids=[],
-        manual_current_amount=1850.00,   # user-entered, not from any account
+        manual_current_amount=2850.00,   # user-entered, not from any account
         is_active=1,
     ))
     db.add(SavingsGoal(
-        name="House Down Payment",
-        target_amount=80000.00,
-        target_date=date(2028, 12, 31),
+        name="Kitchen remodel",
+        target_amount=90000.00,
+        target_date=date(TODAY.year + 2, 6, 30),
         goal_type="custom",
-        notes="20% down on a $400k place",
+        notes="Cabinets, counters and moving the sink wall",
         source_account_ids=[
             accounts["wf_savings"].id,
             accounts["robinhood"].id,
@@ -877,7 +748,7 @@ def seed_category_rules(db) -> None:
         ("costco", "Groceries"),
         ("whole foods", "Groceries"),
         ("amazon", "Shopping"),
-        ("netflix", "Entertainment"),
+        ("netflix", "Subscriptions"),
         ("spotify", "Subscriptions"),
         ("uber", "Transportation"),
         ("shell", "Gas & Fuel"),
@@ -891,257 +762,57 @@ def seed_category_rules(db) -> None:
 
 # ─── Budgets ─────────────────────────────────────────────────────────
 def seed_budgets(db) -> None:
-    """Budgets for the current month + previous month. Realistic-looking
-    limits for a household with ~$8k monthly spend."""
-    for offset in (0, 1):  # current and previous
-        y, m = TODAY.year, TODAY.month - offset
-        if m <= 0:
-            m += 12
-            y -= 1
-        budget = Budget(month=m, year=y, total_limit=4500.00)
+    """A budget for each of the last 12 months. The household set tighter
+    limits this year and mostly keeps to them."""
+    limits = [
+        ("Loan Payments", 2920.00),
+        ("Childcare", 1600.00),
+        ("Groceries", 1250.00),
+        ("Bills & Utilities", 660.00),
+        ("Restaurants", 550.00),
+        ("Shopping", 550.00),
+        ("Gas & Fuel", 220.00),
+        ("Subscriptions", 210.00),
+        ("Home", 200.00),
+        ("Gifts & Donations", 150.00),
+        ("Entertainment", 100.00),
+    ]
+    for back in range(12):
+        y, m = shift_month(TODAY.year, TODAY.month, -back)
+        budget = Budget(month=m, year=y, total_limit=sum(amount for _, amount in limits))
         db.add(budget)
         db.flush()
-        for cat, amt in [
-            ("Groceries", 800.00),
-            ("Restaurants", 350.00),
-            ("Shopping", 500.00),
-            ("Entertainment", 150.00),
-            ("Gas & Fuel", 300.00),
-            ("Subscriptions", 250.00),
-        ]:
-            db.add(BudgetCategory(budget_id=budget.id, category=cat, limit_amount=amt))
+        for category, amount in limits:
+            db.add(BudgetCategory(budget_id=budget.id, category=category, limit_amount=amount))
 
 
 # ─── Transactions ────────────────────────────────────────────────────
-def seed_transactions(db, accounts: dict, businesses: dict) -> int:
-    """Generate ~12 months of realistic transaction history.
+def seed_transactions(db, accounts: dict, businesses: dict, history: History) -> int:
+    """Write out the transactions demo_history worked out.
 
-    Conventions:
-      - Expenses: positive amounts (this is the Tusk Ledger convention,
-        matching Plaid's "outflow=positive" sign)
-      - Income/credits: negative amounts
-
-    Returns the total number of transactions inserted.
+    Expenses are positive and income negative, matching Plaid's
+    "outflow=positive" sign.
     """
-    txns_added = 0
-
-    for (y, m) in months_back_iter(12):
-        txns_added += _seed_month(db, y, m, accounts, businesses)
-
-    db.flush()
-    return txns_added
-
-
-def _seed_month(db, y: int, m: int, accounts: dict, businesses: dict) -> int:
-    """All the recurring + variable transactions for a single month."""
-    last_day = calendar.monthrange(y, m)[1]
-    month_start = date(y, m, 1)
-    cur_month = (y == TODAY.year and m == TODAY.month)
-    today_in_month = TODAY if cur_month else date(y, m, last_day)
-    n = 0
-
-    def add(account, name, amount, day, category, *,
-            merchant_name=None, is_transfer=False, business_id=None):
-        nonlocal n
-        # Clamp day to month length, then skip if this would land in the future
-        # (only matters for the current month — for prior months, today_in_month
-        # is the last day of that month so this is a no-op).
-        day = min(day, last_day)
-        if day > today_in_month.day:
-            return
+    for i, t in enumerate(history.transactions):
         db.add(Transaction(
-            plaid_transaction_id=f"demo_txn_{y}{m:02d}{n:04d}",
-            account_id=account.id,
-            name=name,
-            merchant_name=merchant_name or name.split(" *")[0],
-            amount=round(amount, 2),
-            date=date(y, m, day),
-            category=category,
-            custom_category=None,
-            is_transfer=is_transfer,
-            business_id=business_id,
-        ))
-        n += 1
-
-    chk = accounts["wf_checking"]
-    sav = accounts["wf_savings"]
-    chase = accounts["chase_cc"]
-    apple = accounts["apple_card"]
-
-    # ── Income ─────────────────────────────────────────────
-    # The two common US pay rhythms, so the Paychecks page has both to show:
-    #   Alex — every other Friday (26/yr, so two months a year get a third
-    #          check), split deposit: most to checking, a slice to savings.
-    #   Partner — semi-monthly on the 15th & last day of the month (24/yr).
-    # Paydays on a weekend/bank holiday move to the previous business day,
-    # exactly like real payroll. Annual take-home matches the old 1st/15th
-    # seed (2 × 3,825 × 12 ≈ 26 × 3,530).
-    from app.services.pay_calendar import BIWEEKLY, LAST_DAY, SEMIMONTHLY, PaySchedule
-    month_end = date(y, m, last_day)
-    alex = PaySchedule(BIWEEKLY, anchor=date(2025, 1, 10))
-    partner = PaySchedule(SEMIMONTHLY, days=(15, LAST_DAY))
-    for d in alex.paydays(month_start, month_end):
-        add(chk, "Acme Corp Payroll", jitter(-3230.00, 0.01), d.day, "Income",
-            merchant_name="Acme Corp")
-        add(sav, "Acme Corp Payroll", -300.00, d.day, "Income",
-            merchant_name="Acme Corp")
-    for d in partner.paydays(month_start, month_end):
-        add(chk, "Brightline Health Inc", jitter(-2148.50, 0.02), d.day, "Income",
-            merchant_name="Brightline Health Inc")
-
-    # Occasional consulting income (every other month)
-    if m % 2 == 0:
-        add(chk, "Wire Transfer · Carter Consulting LLC", -1850.00,
-            18, "Income", merchant_name="Carter Consulting",
-            business_id=businesses["consulting"].id)
-
-    # ── Loan / mortgage ────────────────────────────────────
-    add(chk, "WF HOME MTG AUTO PAY", MORTGAGE_PAYMENT, 1, "Loan Payments",
-        merchant_name="Wells Fargo Mortgage", is_transfer=True)
-    add(chk, "Hyundai Motor Finance", AUTO_PAYMENT, 7, "Loan Payments",
-        is_transfer=True)
-    add(chk, "WF HELOC PAYMENT", HELOC_PAYMENT, 10, "Loan Payments",
-        merchant_name="Wells Fargo HELOC", is_transfer=True)
-    add(chk, "NELNET STUDENT LN", STUDENT_LOAN_PAYMENT, 22, "Loan Payments",
-        merchant_name="Nelnet", is_transfer=True)
-
-    # Money to a relative's account the app can't see: a per-payee
-    # transfer rule (seeded below) marks it as a transfer, not spending.
-    add(chk, "ZELLE TO SAM CARTER", 150.00, 3, "Transfer",
-        merchant_name="Zelle to Sam Carter", is_transfer=True)
-
-    # ── Internal transfer checking → savings ──────────────
-    add(chk, "Online Transfer to Way2Save", 500.00, 25, "Transfer",
-        merchant_name="Internal Transfer", is_transfer=True)
-    add(sav, "Online Transfer from Everyday Checking", -500.00, 25, "Transfer",
-        merchant_name="Internal Transfer", is_transfer=True)
-
-    # ── Recurring bills/subscriptions ──────────────────────
-    for day, name, amt, cat, acct_key, active in RECURRING_BILLS:
-        if day > last_day:
-            continue
-        if active is not None and m not in active:
-            continue  # off-season for this merchant
-        acct = accounts[acct_key]
-        add(acct, name, jitter(amt, 0.03 if "Energy" in name else 0.0),
-            day, cat)
-
-    # ── Apple Card monthly statement payment ──────────────
-    add(chk, "Apple Card Payment", 425.00 + RNG.uniform(-90, 130),
-        20, "Loan Payments", merchant_name="Apple Card", is_transfer=True)
-
-    # ── Costco runs ────────────────────────────────────────
-    for _ in range(RNG.randint(*COSTCO_TRIPS_PER_MONTH)):
-        amt = RNG.uniform(82, 215)
-        add(chase, "Costco Wholesale", amt, RNG.randint(2, 28), "Groceries",
-            merchant_name="Costco")
-
-    # ── Whole Foods ───────────────────────────────────────
-    for _ in range(RNG.randint(*WHOLE_FOODS_TRIPS)):
-        amt = RNG.uniform(45, 110)
-        add(chase, "Whole Foods Market", amt, RNG.randint(2, 28), "Groceries",
-            merchant_name="Whole Foods")
-
-    # ── Starbucks ─────────────────────────────────────────
-    for _ in range(RNG.randint(*STARBUCKS_TRIPS)):
-        amt = RNG.uniform(4.50, 9.50)
-        add(chase, "Starbucks", amt, RNG.randint(1, 28), "Food & Dining",
-            merchant_name="Starbucks")
-
-    # ── Restaurants ───────────────────────────────────────
-    for _ in range(RNG.randint(*RESTAURANT_TRIPS)):
-        merchant, lo, hi, cat = RNG.choice(RESTAURANTS)
-        add(chase, merchant, RNG.uniform(lo, hi), RNG.randint(1, 28), cat)
-
-    # ── Amazon / Target / shopping ────────────────────────
-    for _ in range(RNG.randint(*AMAZON_ORDERS)):
-        lo, hi, cat = RNG.choice(AMAZON_RANGES)
-        add(apple, "Amazon.com", RNG.uniform(lo, hi), RNG.randint(1, 28),
-            cat, merchant_name="Amazon")
-    for _ in range(RNG.randint(*TARGET_TRIPS)):
-        lo, hi, cat = RNG.choice(TARGET_RANGES)
-        add(chase, "Target", RNG.uniform(lo, hi), RNG.randint(1, 28), cat)
-
-    # ── Gas ───────────────────────────────────────────────
-    for _ in range(RNG.randint(*GAS_FILLUPS)):
-        merchant, lo, hi, cat = RNG.choice(GAS_STATIONS)
-        add(chase, merchant, RNG.uniform(lo, hi), RNG.randint(1, 28), cat)
-
-    # ── Rideshare ─────────────────────────────────────────
-    for _ in range(RNG.randint(*RIDESHARE_TRIPS)):
-        add(apple, "UBER *TRIP", RNG.uniform(11, 38),
-            RNG.randint(1, 28), "Transportation", merchant_name="Uber")
-
-    # ── Occasional entertainment ──────────────────────────
-    if RNG.random() < 0.7:
-        merchant, lo, hi, cat = RNG.choice(ENTERTAINMENT_OCCASIONAL)
-        add(chase, merchant, RNG.uniform(lo, hi), RNG.randint(2, 27), cat)
-
-    # ── Travel (sparse) ───────────────────────────────────
-    months_back = (TODAY.year - y) * 12 + (TODAY.month - m)
-    for offset, trip in TRAVEL_TRIPS:
-        if months_back == offset:
-            for merchant, amt, cat in trip:
-                add(chase, merchant, amt, RNG.randint(2, 25), cat)
-
-    # ── Holiday gift bump in December ─────────────────────
-    if m == 12:
-        for merchant, amt, cat in HOLIDAY_GIFTS:
-            add(chase, merchant, amt, RNG.randint(8, 22), cat)
-
-    return n
-
-
-# ─── Closed account, refunds, transfer rules ─────────────────────────
-def seed_closed_account_history(db, accounts: dict) -> int:
-    """Six months of dividends on the old credit-union savings, then the
-    balance moved to checking on the day it closed (a paired transfer)."""
-    cu, chk = accounts["cu_savings"], accounts["wf_checking"]
-    closed = CLOSED_SAVINGS_CLOSED_ON
-    n = 0
-    for k in range(6, 0, -1):
-        d = (closed.replace(day=1) - timedelta(days=30 * k)).replace(day=28)
-        db.add(Transaction(
-            plaid_transaction_id=f"demo_cu_div_{k}", account_id=cu.id,
-            name="Dividend Earned", merchant_name="Lakeshore Community CU",
-            amount=-round(CLOSED_SAVINGS_FINAL * 0.0025 / 12 + RNG.uniform(0.05, 0.2), 2),
-            date=d, category="Income", is_transfer=False,
-        ))
-        n += 1
-    db.add(Transaction(
-        plaid_transaction_id="demo_cu_close_out", account_id=cu.id,
-        name="Transfer to Everyday Checking (account closed)",
-        merchant_name="Internal Transfer", amount=CLOSED_SAVINGS_FINAL,
-        date=closed, category="Transfer", is_transfer=True,
-    ))
-    db.add(Transaction(
-        plaid_transaction_id="demo_cu_close_in", account_id=chk.id,
-        name="Deposit from Lakeshore Community CU", merchant_name="Internal Transfer",
-        amount=-CLOSED_SAVINGS_FINAL, date=closed, category="Transfer", is_transfer=True,
-    ))
-    db.flush()
-    return n + 2
-
-
-def seed_refunds(db, accounts: dict) -> int:
-    """Returns credited back to the cards. Flagged as refunds so they net
-    against spending in their category instead of counting as income."""
-    rows = [
-        ("chase_cc", "Target", "Target", -38.99, 9, "Shopping"),
-        ("apple_card", "Amazon.com Return", "Amazon", -64.50, 17, "Shopping"),
-        ("chase_cc", "REI #108 Return", "REI", -89.95, 33, "Shopping"),
-    ]
-    for i, (acct, name, merchant, amt, days_ago, cat) in enumerate(rows):
-        db.add(Transaction(
-            plaid_transaction_id=f"demo_refund_{i}", account_id=accounts[acct].id,
-            name=name, merchant_name=merchant, amount=amt,
-            date=TODAY - timedelta(days=days_ago), category=cat,
-            is_transfer=False, is_refund=True,
+            plaid_transaction_id=f"demo_txn_{t.date:%Y%m%d}_{i:05d}",
+            account_id=accounts[t.account].id,
+            name=t.name,
+            merchant_name=t.merchant,
+            amount=t.amount,
+            date=t.date,
+            category=t.category,
+            is_transfer=t.transfer,
+            is_refund=t.refund,
+            pending=t.pending,
+            business_id=businesses["consulting"].id if t.business else None,
+            notes=t.notes,
         ))
     db.flush()
-    return len(rows)
+    return len(history.transactions)
 
 
+# ─── Transfer rules ──────────────────────────────────────────────────
 def seed_transfer_rules(db) -> None:
     """Per-payee transfer rule for money sent to an account the app can't
     see (the monthly Zelle to a relative)."""
@@ -1150,158 +821,27 @@ def seed_transfer_rules(db) -> None:
 
 
 # ─── Net worth snapshots ─────────────────────────────────────────────
-def seed_net_worth_snapshots(db, accounts: dict, manual_assets: dict) -> None:
-    """Weekly snapshots for the past year. Net worth grows roughly linearly
-    with some noise — close enough to look real on the chart."""
-    home_value = manual_assets["home"].current_value
-    auto_loan = manual_assets["auto_loan"].current_value
-    student = manual_assets["student_loan"].current_value
-    heloc = accounts["wf_heloc"].current_balance
-
-    end_assets = (
-        accounts["wf_checking"].current_balance
-        + accounts["wf_savings"].current_balance
-        + accounts["robinhood"].current_balance
-        + accounts["fidelity_401k"].current_balance
-        + home_value
-    )
-    end_liabilities = (
-        accounts["wf_mortgage"].current_balance
-        + accounts["chase_cc"].current_balance
-        + accounts["apple_card"].current_balance
-        + auto_loan
-    )
-
-    # Build a unified set of dates: weekly granularity for the deep
-    # historical view (52-mo trend chart, year-over-year overlay) plus
-    # daily granularity for the last 30 days so the Dashboard's
-    # DailySnapshot tile (which queries the most recent daily delta)
-    # has something to show. Without the daily slice the snapshot tile
-    # silently returns null and the dashboard drops it from the grid.
-    weeks = 52
-    snapshot_dates = set()
-    for i in range(weeks + 1):
-        snapshot_dates.add(TODAY - timedelta(weeks=(weeks - i)))
-    # Last 30 days, every day. Set semantics dedupes any overlap with
-    # the weekly grid above.
-    for i in range(30):
-        snapshot_dates.add(TODAY - timedelta(days=i))
-
-    # Sort oldest-first so the progress ratio (used to ramp the
-    # baseline) is monotonic.
-    sorted_dates = sorted(snapshot_dates)
-    oldest = sorted_dates[0]
-    span_days = max(1, (TODAY - oldest).days)
-
-    for d in sorted_dates:
-        # progress: 0.0 at the oldest snapshot, 1.0 today. Replaces
-        # the old i/weeks calculation so daily snapshots in the
-        # densified recent window get a smooth ramp rather than the
-        # weekly-step jumps.
-        progress = (d - oldest).days / span_days
-
-        # Older snapshots: ~$50k less in investments, ~$8k less savings,
-        # ~$10k more in mortgage/loan. Then ramp linearly with noise.
-        invest = (accounts["robinhood"].current_balance
-                  + accounts["fidelity_401k"].current_balance) - (1 - progress) * 50000
-        sav = accounts["wf_savings"].current_balance - (1 - progress) * 8000
-        chk = accounts["wf_checking"].current_balance + RNG.uniform(-1500, 1500)
-        mtg = accounts["wf_mortgage"].current_balance + (1 - progress) * 9500
-        cc = accounts["chase_cc"].current_balance * RNG.uniform(0.4, 1.4)
-        apple_cc = accounts["apple_card"].current_balance * RNG.uniform(0.3, 1.6)
-        auto = auto_loan + (1 - progress) * 10500
-        stu = student + (1 - progress) * 2100
-        heloc_bal = heloc + (1 - progress) * 1800
-        home_now = home_value * (0.96 + 0.04 * progress)  # mild appreciation
-        # The old credit-union savings counts until the day it closed.
-        old_cu = CLOSED_SAVINGS_FINAL - (1 - progress) * 40 if d < CLOSED_SAVINGS_CLOSED_ON else 0.0
-
-        assets = chk + sav + invest + home_now + old_cu
-        liabilities = mtg + cc + apple_cc + auto + stu + heloc_bal
-        nw = assets - liabilities
-
+def seed_net_worth_snapshots(db, accounts: dict, manual_assets: dict, history: History) -> None:
+    """One row a day, in the shape sync_service.take_net_worth_snapshot
+    records them, so today's row matches the accounts to the cent."""
+    keys = {key: (str(a.id), a.type in ("credit", "loan")) for key, a in accounts.items()}
+    keys.update({key: (f"manual:{m.id}", m.side == "liability") for key, m in manual_assets.items()})
+    for d in history.days:
+        balances, assets, debts = {}, 0.0, 0.0
+        for key, (snapshot_key, owed) in keys.items():
+            value = history.balances[key][d]
+            balances[snapshot_key] = value
+            if owed:
+                debts += value
+            else:
+                assets += value
         db.add(NetWorthSnapshot(
             date=d,
             total_assets=round(assets, 2),
-            total_liabilities=round(liabilities, 2),
-            net_worth=round(nw, 2),
-            account_balances={
-                "checking": round(chk, 2),
-                "savings": round(sav, 2),
-                "investments": round(invest, 2),
-                "home": round(home_now, 2),
-                "mortgage": round(mtg, 2),
-                "chase_cc": round(cc, 2),
-                "apple_card": round(apple_cc, 2),
-                "auto_loan": round(auto, 2),
-                "student_loans": round(stu, 2),
-                "heloc": round(heloc_bal, 2),
-                "old_cu_savings": round(old_cu, 2),
-            },
+            total_liabilities=round(debts, 2),
+            net_worth=round(assets - debts, 2),
+            account_balances=balances,
         ))
-    db.flush()
-
-
-# ─── Insight-anomaly demo transactions ──────────────────────────────
-def seed_anomaly_demo_transactions(db, accounts: dict) -> None:
-    """Insert recent transactions deliberately shaped to trip the anomaly
-    detector so the InsightsBar always has at least 2-3 cards to show.
-
-    Three signals to demo:
-      - first-time merchant (Patagonia $187, > $50, last 14 days)
-      - large-transaction (Costco $612.40, ~3x typical Costco visit)
-      - implicit category-up via a flurry of recent Travel charges that
-        wouldn't normally appear at this point in the month
-    """
-    chase_cc = accounts["chase_cc"]
-    wf_chk = accounts["wf_checking"]
-
-    # Brand-new merchant — never appeared in any prior month
-    db.add(Transaction(
-        plaid_transaction_id="demo_anomaly_patagonia",
-        account_id=chase_cc.id,
-        name="PATAGONIA #4521",
-        merchant_name="Patagonia",
-        amount=187.43,
-        currency="USD",
-        date=TODAY - timedelta(days=2),
-        pending=False,
-        category="Shopping",
-    ))
-
-    # Unusually large at an existing merchant (Costco's typical range is
-    # $80–$220, see VARIABLE generators above)
-    db.add(Transaction(
-        plaid_transaction_id="demo_anomaly_costco_big",
-        account_id=chase_cc.id,
-        name="COSTCO WHSE #0744",
-        merchant_name="Costco",
-        amount=612.40,
-        currency="USD",
-        date=TODAY - timedelta(days=1),
-        pending=False,
-        category="Groceries",
-        notes="Bulk shop — included new mattress + airfryer",
-    ))
-
-    # Travel category bump — a couple of unexpected last-week charges
-    for offset, merchant, amt in [
-        (3, "Delta Air Lines", 348.20),
-        (5, "Hyatt Place", 412.00),
-        (1, "Uber *Trip", 47.85),
-    ]:
-        db.add(Transaction(
-            plaid_transaction_id=f"demo_anomaly_travel_{offset}",
-            account_id=chase_cc.id,
-            name=merchant.upper(),
-            merchant_name=merchant,
-            amount=amt,
-            currency="USD",
-            date=TODAY - timedelta(days=offset),
-            pending=False,
-            category="Travel",
-        ))
-
     db.flush()
 
 
@@ -1315,11 +855,11 @@ def seed_transaction_notes(db) -> None:
     isn't drowned in repetitive notes.
     """
     notes_to_attach = [
-        ("Costco",       "Reimbursable — split with neighbor for joint Costco run"),
-        ("Delta Air Lines", "Conference travel — keep for Carter Consulting expense report"),
-        ("Comcast Internet", "Plan upgraded to gigabit on 03/15"),
-        ("Best Buy",     "Gift for Sarah — birthday"),
-        ("TruGreen",     "Spring application — pre-emergent"),
+        ("Delta Air Lines", "Lake trip with the Hendersons, they owe us for one seat"),
+        ("Comcast Internet", "Plan upgraded to gigabit"),
+        ("Best Buy",     "Gift for Sarah"),
+        ("TruGreen",     "Last visit of the season"),
+        ("Hyundai Service", "60k service, next one in the spring"),
     ]
     for merchant, note in notes_to_attach:
         txn = (
@@ -1334,118 +874,34 @@ def seed_transaction_notes(db) -> None:
 
 
 # ─── Investment transactions (Trading Tax page) ──────────────────────
-def seed_investment_transactions(db, accounts: dict, securities: dict) -> int:
-    """Buy/sell history for the Robinhood account so the Trading Tax
-    page renders meaningful content instead of empty sections.
-
-    Designed to exercise every major Trading-Tax feature in one demo:
-      * FIFO lot matching — multiple buys per ticker so a sell pulls
-        from the oldest lot first.
-      * Realized P&L — at least one sell at a gain and one at a loss.
-      * Wash-sale calculator — a sell at a loss followed by a buy of
-        the same security inside the 30-day replacement window. The
-        chain-correct wash-sale detector should highlight the
-        disallowed loss.
-      * Tax-loss harvest finder — at least one open position with an
-        unrealized loss large enough to surface as a candidate.
-      * Form 8949 CSV export — closed positions need full date / cost
-        basis / proceeds so the row is complete.
-      * Quarterly pacing — closed positions distributed across the
-        year so the YTD vs prior-quarter chart isn't flat.
-
-    All transactions land on the Robinhood account (the only one with
-    a brokerage subtype). The 401(k), HSA, and Roth accounts are
-    intentionally NOT given investment transactions — those are
-    accumulation-only buckets in the demo persona's mental model and
-    showing realized P&L there would be confusing.
-
-    Returns the count of inserted rows so seed_database can include
-    it in the summary.
+def seed_investment_transactions(db, accounts: dict, securities: dict, history: History) -> int:
+    """The Robinhood account's trades, for the Trading Tax page. See
+    demo_history._brokerage for what each one is there to show. The 401(k),
+    HSA and Roth only accumulate, so they have none.
     """
-    rh = accounts["robinhood"]
-    txns = []
-
-    def _add(date_, type_, sec_key, qty, price, name=None, fees=0.0, subtype=None):
-        sec = securities[sec_key]
-        # amount = positive = cash OUT of account (buy), negative = cash IN
-        # (sell) — matches Plaid's sign convention so the trading-tax
-        # service doesn't need to special-case the demo data.
-        cash = qty * price
-        amount = round(cash if type_ == "buy" else -cash, 2)
-        txns.append(InvestmentTransaction(
-            plaid_investment_transaction_id=f"demo_inv_{len(txns):04d}_{type_}_{sec_key.lower()}",
-            account_id=rh.id,
+    for i, t in enumerate(history.trades):
+        sec = securities[t.ticker]
+        if t.kind in ("buy", "sell"):
+            # amount: positive = cash OUT (buy), negative = cash IN (sell),
+            # Plaid's convention.
+            sign = 1 if t.kind == "buy" else -1
+            row = dict(type=t.kind, subtype=t.kind, quantity=sign * t.quantity, price=t.price,
+                       amount=round(sign * t.quantity * t.price, 2))
+        else:
+            row = dict(type="cash", subtype=t.kind, quantity=0, price=0, amount=t.price)
+        db.add(InvestmentTransaction(
+            plaid_investment_transaction_id=f"demo_inv_{i:04d}_{t.kind}_{t.ticker.lower()}",
+            account_id=accounts[t.account].id,
             plaid_security_id=sec.plaid_security_id,
-            date=date_,
-            name=name or f"{type_.upper()} {sec.ticker_symbol or sec_key}",
-            type=type_,
-            subtype=subtype,
-            quantity=round(qty if type_ == "buy" else -qty, 4),
-            price=round(price, 4),
-            amount=amount,
-            fees=fees,
+            date=t.date,
+            name=t.name,
+            fees=0.0,
             iso_currency_code="USD",
+            **row,
         ))
-
-    # Helper: return a date N months back from TODAY, on a weekday.
-    def _months_ago(n: int, day: int = 15) -> date:
-        m = TODAY.month - n
-        y = TODAY.year
-        while m <= 0:
-            m += 12
-            y -= 1
-        d = date(y, m, min(day, 28))
-        # Bump to weekday — markets are closed on weekends.
-        while d.weekday() >= 5:
-            d += timedelta(days=1)
-        return d
-
-    # ── VOO accumulation: 4 buys building a cost basis (FIFO matters) ─
-    _add(_months_ago(11, 8),  "buy", "VOO", 4, 412.50, name="BUY VANGUARD S&P 500")
-    _add(_months_ago(8, 12),  "buy", "VOO", 5, 438.20, name="BUY VANGUARD S&P 500")
-    _add(_months_ago(5, 17),  "buy", "VOO", 6, 471.40, name="BUY VANGUARD S&P 500")
-    _add(_months_ago(2, 9),   "buy", "VOO", 3, 502.10, name="BUY VANGUARD S&P 500")
-
-    # ── AAPL: bought, sold partial at a gain (Q2-ish) ─────────────────
-    _add(_months_ago(10, 14), "buy",  "AAPL", 12, 178.20)
-    _add(_months_ago(7, 22),  "buy",  "AAPL", 10, 191.80)
-    _add(_months_ago(3, 11),  "sell", "AAPL", 6,  225.40, name="SELL APPLE INC")
-    # Long-term gain: oldest 6 of 12 from -10mo @ 178.20 → ~$283 gain
-
-    # ── MSFT: classic wash-sale setup ─────────────────────────────────
-    # Buy → sell at LOSS → buy back within 30 days = washed.
-    _add(_months_ago(6, 5),   "buy",  "MSFT", 5,  428.10)
-    _add(_months_ago(2, 3),   "sell", "MSFT", 5,  389.40, name="SELL MICROSOFT (LOSS)")
-    # Replacement buy 18 days after the loss sale — INSIDE the 30-day
-    # wash-sale window. The chain-correct detector should flag the
-    # full $193.50 loss as disallowed and roll into the replacement
-    # lot's adjusted basis.
-    _add(_months_ago(2, 3) + timedelta(days=18), "buy", "MSFT", 3, 401.20,
-         name="BUY MICROSOFT (replacement, washed)")
-
-    # ── NVDA: pure unrealized loss — feeds the harvest finder ─────────
-    # Bought near a peak, current price below cost basis — show up as
-    # a 'tax-loss harvesting candidate' on the Trading Tax page.
-    _add(_months_ago(4, 19),  "buy",  "NVDA", 8,  138.90)
-    # No sell — the open position carries the unrealized loss vs the
-    # current institution_price set in seed_holdings (which is set
-    # below cost basis via the cost_basis multiplier).
-
-    # ── A small dividend, just to show the type filter works ──────────
-    _add(_months_ago(1, 27),  "cash", "VOO", 0, 0,
-         name="CASH DIVIDEND VOO",
-         subtype="dividend")
-    # Override amount/quantity for the dividend row so it doesn't show
-    # as a $0 row. Negative amount = cash IN.
-    txns[-1].quantity = 0
-    txns[-1].price = 0
-    txns[-1].amount = -47.50  # ~$0.40/share × 18 shares — quarterly distribution
-
-    for t in txns:
-        db.add(t)
     db.flush()
-    print(f"Investment transactions: {len(txns)}")
-    return len(txns)
+    print(f"Investment transactions: {len(history.trades)}")
+    return len(history.trades)
 
 
 # ─── Subscription rule overrides ─────────────────────────────────────
@@ -1477,83 +933,6 @@ def seed_subscription_rules(db) -> None:
         notes="Apple iCloud + App Store charges hit the same amount most months by coincidence; "
               "not a real subscription cycle. Force-untagged to keep the Subscriptions list clean.",
     ))
-    db.flush()
-
-
-# ─── Annual / one-time predictable expenses ──────────────────────────
-def seed_annual_one_time_expenses(db, accounts: dict) -> None:
-    """One-shot expenses that recur annually or semi-annually so the
-    Cash Flow Forecast surfaces context-aware bumps beyond the monthly
-    recurring bill set. Seeded as historical Transactions (in past
-    months) so the recurrence detector sees them and predicts the next
-    occurrence in its forward window.
-
-    Each expense gets two occurrences (this year and prior year, same
-    month) so the detector treats it as 'annual' rather than 'one-off'.
-    Without two occurrences, /api/analytics/cash-flow-forecast doesn't
-    project them forward.
-    """
-    chk = accounts["wf_checking"]
-    chase_cc = accounts["chase_cc"]
-
-    # Each tuple: (anchor_month_offset_from_current, amount, merchant,
-    #              category, account, descriptor)
-    annual_expenses = [
-        # Property tax — typically Nov / May for many counties (one cycle
-        # to keep it simple). $4,500 paid via checking.
-        (-6,  4500.00, "Maricopa County Treasurer", "Taxes", chk,
-         "PROPERTY TAX 2ND HALF"),
-        (-18, 4500.00, "Maricopa County Treasurer", "Taxes", chk,
-         "PROPERTY TAX 2ND HALF"),
-
-        # Auto registration / emissions — annual, typically in birth
-        # month. $382 via Chase CC for points.
-        (-7, 382.00, "AZ MVD", "Government", chase_cc,
-         "AZ MVD VEHICLE REGISTRATION"),
-        (-19, 365.00, "AZ MVD", "Government", chase_cc,
-         "AZ MVD VEHICLE REGISTRATION"),
-
-        # Major car maintenance every ~6 months — alternates between
-        # tire rotation and a more substantial 30k/60k service.
-        (-3,  240.00, "Discount Tire", "Auto", chase_cc,
-         "DISCOUNT TIRE — ROTATION"),
-        (-9,  890.00, "Toyota Service", "Auto", chase_cc,
-         "TOYOTA SERVICE 60K SCHEDULED"),
-        (-15, 215.00, "Discount Tire", "Auto", chase_cc,
-         "DISCOUNT TIRE — ROTATION"),
-        (-21, 740.00, "Toyota Service", "Auto", chase_cc,
-         "TOYOTA SERVICE 30K SCHEDULED"),
-
-        # Annual insurance premium — auto + home bundled.
-        (-4,  1820.00, "State Farm", "Insurance", chk,
-         "STATE FARM AUTO+HOME RENEWAL"),
-        (-16, 1750.00, "State Farm", "Insurance", chk,
-         "STATE FARM AUTO+HOME RENEWAL"),
-    ]
-
-    today_anchor = TODAY.replace(day=15)  # mid-month for stable date math
-    for offset_months, amt, merchant, category, account, name in annual_expenses:
-        # Compute target date = today_anchor + offset_months
-        m = today_anchor.month + offset_months
-        y = today_anchor.year
-        while m <= 0:
-            m += 12
-            y -= 1
-        while m > 12:
-            m -= 12
-            y += 1
-        txn_date = date(y, m, min(today_anchor.day, 28))
-        db.add(Transaction(
-            plaid_transaction_id=f"demo_annual_{merchant.lower().replace(' ', '_')}_{y}_{m:02d}",
-            account_id=account.id,
-            name=name,
-            merchant_name=merchant,
-            amount=amt,
-            currency="USD",
-            date=txn_date,
-            pending=False,
-            category=category,
-        ))
     db.flush()
 
 

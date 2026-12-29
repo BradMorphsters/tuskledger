@@ -5,7 +5,7 @@ import datetime
 from dataclasses import asdict
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
@@ -19,8 +19,8 @@ from app.schemas.schemas import (
     SecurityOut,
     TopHoldingRow,
 )
+from app.services.agent_trades import AGENT_ACCOUNT_ID, AGENT_ACCOUNT_NAME, agent_txns
 from app.services.trading_tax import (
-    split_wash_locked_captured,
     aggregate_by_symbol,
     build_wash_watch,
     build_form_8949_rows,
@@ -31,6 +31,7 @@ from app.services.trading_tax import (
     is_tax_advantaged,
     lt_savings_per_position,
     simulate_hypothetical_sell,
+    summary_from_matches,
     top_winners_losers,
 )
 from pydantic import BaseModel, Field
@@ -163,6 +164,10 @@ def investments_summary(db: Session = Depends(get_db)):
     total_cash = 0.0
     total_invested = 0.0
     total_cost = 0.0
+    # Value of the holdings whose cost is known. Gain is measured on these
+    # alone: a holding with no recorded cost (most retirement-plan funds)
+    # used to count its whole value as gain.
+    total_measured = 0.0
     cost_known = False
 
     # Legacy maps for backwards compatibility.
@@ -194,6 +199,7 @@ def investments_summary(db: Session = Depends(get_db)):
             "cash_value": 0.0,
             "invested_value": 0.0,
             "cost_basis": 0.0,
+            "measured_value": 0.0,
             "cost_known": False,
             "holding_count": 0,
         })
@@ -201,10 +207,13 @@ def investments_summary(db: Session = Depends(get_db)):
             bucket["cash_value"] += value
         else:
             bucket["invested_value"] += value
-            if h.cost_basis is not None:
+            # A cost of exactly zero is how a plan says "not reported".
+            if h.cost_basis is not None and h.cost_basis > 0:
                 bucket["cost_basis"] += h.cost_basis
+                bucket["measured_value"] += value
                 bucket["cost_known"] = True
                 total_cost += h.cost_basis
+                total_measured += value
                 cost_known = True
         bucket["holding_count"] += 1
 
@@ -256,6 +265,7 @@ def investments_summary(db: Session = Depends(get_db)):
             "cash_value": 0.0,
             "invested_value": bal,
             "cost_basis": 0.0,
+            "measured_value": 0.0,
             "cost_known": False,
             "holding_count": 0,
         }
@@ -266,7 +276,7 @@ def investments_summary(db: Session = Depends(get_db)):
     accounts_out: list[AccountValueOut] = []
     for b in by_acct.values():
         total_v = b["cash_value"] + b["invested_value"]
-        gl = round(b["invested_value"] - b["cost_basis"], 2) if b["cost_known"] else None
+        gl = round(b["measured_value"] - b["cost_basis"], 2) if b["cost_known"] else None
         pct = round((total_v / total_value) * 100, 2) if total_value > 0 else 0.0
         accounts_out.append(AccountValueOut(
             account_id=b["account_id"],
@@ -285,7 +295,7 @@ def investments_summary(db: Session = Depends(get_db)):
         ))
     accounts_out.sort(key=lambda a: a.total_value, reverse=True)
 
-    gain_loss = round(total_invested - total_cost, 2) if cost_known else None
+    gain_loss = round(total_measured - total_cost, 2) if cost_known else None
 
     # Compute total_gain_loss_pct: (total_gain_loss / total_cost_basis) * 100
     gain_loss_pct = None
@@ -342,6 +352,8 @@ def investments_summary(db: Session = Depends(get_db)):
         total_cost_basis=round(total_cost, 2) if cost_known else None,
         total_gain_loss=gain_loss,
         total_gain_loss_pct=gain_loss_pct,
+        gain_measured_value=round(total_measured, 2) if cost_known else None,
+        gain_unmeasured_value=round(total_invested - total_measured, 2),
         allocation=allocation_out,
         top_holdings=top_holdings_out,
         accounts=accounts_out,
@@ -428,15 +440,13 @@ def trading_tax(
     # basis and its long-term holding clock in 2021, and clipping the
     # window to Jan 1 of the tax year both loses that basis (the sell
     # gets silently dropped) and resets every holding period to short-
-    # term. We cap the UPPER bound at end-of-year so a later year's
-    # activity can't leak into this year's report, then filter the
-    # resulting MATCHES down to sells that settled in the tax year.
+    # term. There is no UPPER bound either: a loss in late December is
+    # washed by a rebuy in January, and it's that December sale's year
+    # that loses the deduction. We then filter the resulting MATCHES
+    # down to sells that settled in the tax year.
     rows = (
         db.query(InvestmentTransaction)
         .options(joinedload(InvestmentTransaction.security))
-        .filter(
-            InvestmentTransaction.date <= end,
-        )
         .order_by(InvestmentTransaction.date.asc(), InvestmentTransaction.id.asc())
         .all()
     )
@@ -459,6 +469,8 @@ def trading_tax(
             "plaid_investment_transaction_id": r.plaid_investment_transaction_id,
             "account_id": r.account_id,
         })
+    agent_trades = agent_txns(db)
+    txns += agent_trades
 
     advantaged = _tax_advantaged_ids(db)
     pnl = compute_realized_pnl(
@@ -489,17 +501,13 @@ def trading_tax(
     # Recompute summary on the visible matches so the headline numbers
     # match what the user can see (otherwise filtering to one account
     # could show "$5k ST gain" while the matches table only shows $2k).
-    # We pass the calculator's own open-lot txn-id set so the locked-vs-
-    # captured wash split is derived against the SAME (year-filtered)
-    # matches used for the headline totals — carrying the taxpayer-wide,
-    # all-year split from pnl["summary"] would no longer reconcile with
-    # the year-scoped wash_sale_disallowed total now that lot matching
-    # sees full history.
-    summary_view = _summary_from_matches(
-        matches_view,
-        len(open_view),
-        open_position_txn_ids=pnl.get("open_lot_txn_ids"),
-    )
+    summary_view = summary_from_matches(matches_view, len(open_view))
+    # Losses from earlier years' sales that are still locked in shares held
+    # now. They aren't in this year's totals until those shares are sold.
+    carried_in = [
+        m for m in pnl["matches"]
+        if m.sell_date < start and m.wash_sale_locked > 0 and in_view(m.account_id)
+    ]
     tax = estimate_tax_owed(
         {} if tax_advantaged else summary_view,  # nothing to tax
         ordinary_marginal_rate=ordinary_marginal_rate,
@@ -540,6 +548,8 @@ def trading_tax(
         a.id: _account_display_name(a)
         for a in db.query(Account).filter(Account.type == "investment").all()
     }
+    if agent_trades:
+        account_id_to_name[AGENT_ACCOUNT_ID] = AGENT_ACCOUNT_NAME
 
     # Convert dataclass instances to dicts for JSON serialization.
     matches_out = []
@@ -667,6 +677,10 @@ def trading_tax(
         "account_id": account_id,
         "wash_watch": wash_watch,
         "summary": summary_view,
+        "wash_sale_carried_in": {
+            "amount": round(sum(m.wash_sale_locked for m in carried_in), 2),
+            "symbols": sorted({m.symbol for m in carried_in}),
+        },
         "tax": tax,
         "matches": matches_out,
         "open_positions": open_out,
@@ -692,6 +706,12 @@ def trading_tax(
         "excludes_tax_advantaged": account_id is None,
         "excluded_account_count": len(advantaged) if account_id is None else 0,
         "wash_sale_scope": wash_sale_scope,
+        # Trades included from the agent account, which Plaid doesn't sync.
+        # Only orders this app placed are known; None when there are none.
+        "agent_account": {
+            "trade_count": len(agent_trades),
+            "last_trade": max(t["date"] for t in agent_trades).isoformat(),
+        } if agent_trades else None,
         # Data-quality flag: sells the calculator couldn't match to a buy
         # lot (missing imported buys). Their proceeds are reported at zero
         # basis (fully taxable) rather than silently dropped. Scoped to
@@ -728,6 +748,7 @@ def _wash_watch_for(db: Session, pnl: dict, txns: list, holdings: list, today: d
         a.id: {"name": _account_display_name(a), "tax_bucket": a.tax_bucket, "subtype": a.subtype}
         for a in db.query(Account).filter(Account.type == "investment").all()
     }
+    accounts[AGENT_ACCOUNT_ID] = {"name": AGENT_ACCOUNT_NAME, "tax_bucket": "taxable", "subtype": "brokerage"}
     return build_wash_watch(
         matches=pnl["matches"],
         txns=txns,
@@ -740,51 +761,6 @@ def _wash_watch_for(db: Session, pnl: dict, txns: list, holdings: list, today: d
     )
 
 
-def _summary_from_matches(matches: list, open_count: int, open_position_txn_ids: Optional[set] = None) -> dict:
-    """Re-aggregate the summary numbers from a (possibly filtered)
-    list of matches. Mirrors the logic at the bottom of
-    compute_realized_pnl so the per-account view stays internally
-    consistent.
-
-    `open_position_txn_ids` (optional) is the set of plaid_txn_ids
-    that are still open-and-not-fully-consumed lots; passed through
-    from the calculator so the per-account summary can compute the
-    locked-vs-captured wash-sale split honestly. When None, falls
-    back to lumping all wash-disallowed into the captured bucket.
-    """
-    st_gain = sum(m.gain_loss for m in matches if m.term == "ST" and m.gain_loss > 0)
-    st_loss = sum(
-        m.gain_loss + m.wash_sale_disallowed
-        for m in matches if m.term == "ST" and m.gain_loss < 0
-    )
-    lt_gain = sum(m.gain_loss for m in matches if m.term == "LT" and m.gain_loss > 0)
-    lt_loss = sum(
-        m.gain_loss + m.wash_sale_disallowed
-        for m in matches if m.term == "LT" and m.gain_loss < 0
-    )
-    wash = sum(m.wash_sale_disallowed for m in matches)
-    wash_locked = 0.0
-    wash_captured = 0.0
-    if open_position_txn_ids is not None:
-        wash_locked, wash_captured = split_wash_locked_captured(matches, open_position_txn_ids)
-    else:
-        wash_captured = wash
-    return {
-        "st_gain": round(st_gain, 2),
-        "st_loss": round(st_loss, 2),
-        "st_net": round(st_gain + st_loss, 2),
-        "lt_gain": round(lt_gain, 2),
-        "lt_loss": round(lt_loss, 2),
-        "lt_net": round(lt_gain + lt_loss, 2),
-        "wash_sale_disallowed": round(wash, 2),
-        "wash_sale_disallowed_locked": round(wash_locked, 2),
-        "wash_sale_disallowed_captured": round(wash_captured, 2),
-        "net_realized": round(st_gain + st_loss + lt_gain + lt_loss, 2),
-        "match_count": len(matches),
-        "open_position_count": open_count,
-    }
-
-
 class PreflightSellRequest(BaseModel):
     """Request body for the pre-flight sell simulator. Mirrors the
     minimum needed to drop a hypothetical sell into the realized-P&L
@@ -794,6 +770,9 @@ class PreflightSellRequest(BaseModel):
     price: float = Field(..., gt=0, description="Assumed per-share sell price")
     year: Optional[int] = Field(None, description="Tax year context. Defaults to current.")
     account_id: Optional[int] = Field(None, description="Restrict baseline to a single account")
+    sell_account_id: Optional[int] = Field(
+        None, description="Account the shares are in. Defaults to account_id, else a taxable account holding them.",
+    )
     ordinary_marginal_rate: float = Field(0.22, ge=0.0, le=0.50)
     ltcg_rate: float = Field(0.15, ge=0.0, le=0.50)
     state_rate: float = Field(0.0425, ge=0.0, le=0.15)
@@ -801,6 +780,19 @@ class PreflightSellRequest(BaseModel):
         "all_accounts",
         description="'all_accounts' (IRS rule) or 'per_account' (broker-style)",
     )
+
+
+def _taxable_holder(rows: list, security_id: str, advantaged: frozenset, today: datetime.date) -> Optional[int]:
+    """The account a sale would come from when the caller didn't say: the
+    taxable one with the oldest open lot, else a tax-advantaged one."""
+    held = compute_realized_pnl(
+        [{"date": r.date, "type": r.type, "quantity": r.quantity, "price": r.price,
+          "plaid_security_id": r.plaid_security_id, "account_id": r.account_id,
+          "plaid_investment_transaction_id": r.plaid_investment_transaction_id}
+         for r in rows if r.plaid_security_id == security_id],
+        as_of=today,
+    )["open_positions"]  # oldest first
+    return next(iter(sorted((p.account_id for p in held), key=lambda a: a in advantaged)), None)
 
 
 @router.post("/trading-tax/preflight")
@@ -820,28 +812,35 @@ def trading_tax_preflight(
     summary, the delta, the matches generated by the hypothetical, a
     recommendation tier ('proceed' / 'caution' / 'avoid'), and a
     human-readable explanation of any wash-sale risk.
+
+    The baseline is what /trading-tax reports for the same year and
+    account_id. 400 for shares in a 401(k), IRA or HSA: that sale isn't
+    taxed, and the page offers no pre-flight there.
     """
     today = datetime.date.today()
     year_filter = body.year if body.year is not None else today.year
-    end = datetime.date(year_filter, 12, 31)
 
     # LOT-BASIS FIX: load the FULL buy history (no lower date bound) so
     # FIFO lot matching can find the real basis and holding period of
     # every open lot, not just lots bought since Jan 1. The hypothetical
     # sell settles "today"; without prior-year buys its shares would
     # match no lot and the pre-flight would understate basis / mis-flag
-    # the holding period. Upper bound stays at end-of-year for symmetry.
+    # the holding period. No upper bound, like the page.
     q = (
         db.query(InvestmentTransaction)
         .options(joinedload(InvestmentTransaction.security))
-        .filter(
-            InvestmentTransaction.date <= end,
-        )
         .order_by(InvestmentTransaction.date.asc(), InvestmentTransaction.id.asc())
     )
-    if body.account_id is not None:
-        q = q.filter(InvestmentTransaction.account_id == body.account_id)
-    rows = q.all()
+    rows = q.all()  # every account: a buy in any of them can wash this sale
+
+    advantaged = _tax_advantaged_ids(db)
+    sell_account_id = body.sell_account_id if body.sell_account_id is not None else body.account_id
+    if sell_account_id is None:
+        sell_account_id = _taxable_holder(rows, body.plaid_security_id, advantaged, today)
+    if sell_account_id in advantaged:
+        raise HTTPException(
+            400, "These shares are in a 401(k), IRA or HSA. Selling them there isn't taxed, so there is nothing to check.",
+        )
 
     txns = []
     for r in rows:
@@ -857,6 +856,7 @@ def trading_tax_preflight(
             "plaid_investment_transaction_id": r.plaid_investment_transaction_id,
             "account_id": r.account_id,
         })
+    txns += agent_txns(db)
 
     return simulate_hypothetical_sell(
         transactions=txns,
@@ -868,7 +868,10 @@ def trading_tax_preflight(
         ltcg_rate=body.ltcg_rate,
         state_rate=body.state_rate,
         wash_sale_scope=body.wash_sale_scope,
-        account_id=body.account_id,
+        account_id=sell_account_id,
+        tax_advantaged_account_ids=advantaged,
+        report_account_id=body.account_id,
+        tax_year=year_filter,
     )
 
 
@@ -902,7 +905,8 @@ def trading_tax_form_8949(
     end = datetime.date(year_filter, 12, 31)
 
     # LOT-BASIS FIX: full history (no lower bound) so every sold lot's
-    # basis and holding period comes from its real buy date. We then
+    # basis and holding period comes from its real buy date, and no upper
+    # bound so a January rebuy washes a December loss. We then
     # restrict the emitted Form 8949 rows to sells that settled inside
     # the requested tax year — a sell of a 2021 lot in 2025 belongs on
     # the 2025 return, and clipping the query to Jan 1 would have
@@ -910,9 +914,6 @@ def trading_tax_form_8949(
     rows = (
         db.query(InvestmentTransaction)
         .options(joinedload(InvestmentTransaction.security))
-        .filter(
-            InvestmentTransaction.date <= end,
-        )
         .order_by(InvestmentTransaction.date.asc(), InvestmentTransaction.id.asc())
         .all()
     )
@@ -930,6 +931,7 @@ def trading_tax_form_8949(
             "plaid_investment_transaction_id": r.plaid_investment_transaction_id,
             "account_id": r.account_id,
         })
+    txns += agent_txns(db)
     advantaged = _tax_advantaged_ids(db)
     pnl = compute_realized_pnl(
         txns, as_of=today, wash_sale_scope=wash_sale_scope,

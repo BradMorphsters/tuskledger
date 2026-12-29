@@ -225,6 +225,22 @@ def test_buckets_aggregate_into_four_categories(db: Session, factory):
     assert result["current_assets"] == 175_000  # 100+40+20+15, no excluded
 
 
+def test_untagged_accounts_use_what_their_subtype_says(db: Session, factory):
+    """No tax_bucket: an IRA, Roth or HSA is recognised from the bank's own
+    subtype. Anything vaguer stays taxable, and a chosen bucket always wins."""
+    for subtype, bucket, balance in (
+        ("401k", None, 1000.0), ("roth", None, 200.0), ("hsa", None, 30.0),
+        ("retirement", None, 4.0), ("ira", "taxable", 5.0), ("ira", "excluded", 600.0),
+    ):
+        factory.account(name=subtype, type="investment", subtype=subtype, current_balance=balance).tax_bucket = bucket
+    factory.account(name="Split", type="investment", subtype="403b", current_balance=100.0).roth_split_pct = 0.25
+    db.commit()
+    result = _project(current_age=40, retirement_age=65, desired_annual_income=50_000, db=db)
+    buckets = result["buckets"]
+    assert (buckets["tax_deferred"], buckets["roth"], buckets["hsa"], buckets["taxable"]) == (1075.0, 225.0, 30.0, 9.0)
+    assert result["current_assets"] == 1339.0
+
+
 def test_roth_split_pct_routes_fraction_to_roth_bucket(db: Session, factory):
     """When an account is tagged tax_deferred with roth_split_pct=0.6,
     60% of its balance lands in the roth bucket and 40% in tax_deferred.

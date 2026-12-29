@@ -131,7 +131,7 @@ class OllamaClient:
             # tight prose, not creative writing.
             "options": {
                 "temperature": 0.3,
-                "num_predict": 400,
+                "num_predict": 1000,
             },
         }
         try:
@@ -184,7 +184,7 @@ class OllamaClient:
             ],
             "options": {
                 "temperature": 0.3,
-                "num_predict": 400,
+                "num_predict": 1000,
             },
         }
         try:
@@ -216,3 +216,19 @@ class OllamaClient:
                         return
         except (httpx.HTTPError, httpx.TimeoutException) as e:
             raise LLMUnavailable(f"Ollama stream failed: {e}") from e
+
+
+def ready_client() -> "Optional[OllamaClient]":
+    """The configured client when the local model can actually answer right now — LLM enabled, the
+    daemon up, and the model pulled — else None. One HTTP call (`/api/tags` answers both questions),
+    and it never raises. Every AI surface starts here, so "Ollama isn't running" is an ordinary
+    state that falls back to the computed wording instead of an error, and a model that was never
+    pulled can't trigger a silent multi-GB download."""
+    from app.config import settings
+    if not settings.LLM_ENABLED:
+        return None
+    try:
+        client = OllamaClient(base_url=settings.LLM_URL, model=settings.LLM_MODEL)
+        return client if client.has_model(settings.LLM_MODEL) else None
+    except Exception:  # noqa: BLE001
+        return None

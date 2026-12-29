@@ -57,7 +57,8 @@ def _web(client, path, **params):
 
 def test_nothing_saved(client):
     assert client.get(URL).json() == {
-        "retirement": None, "tax_rates": None, "loans": None, "updated_at": None, "demo": False}
+        "retirement": None, "tax_rates": None, "loans": None, "tax_estimate": None, "what_if": None,
+        "monthly_review": None, "updated_at": None, "demo": False}
 
 
 def test_sections_are_saved_separately(client):
@@ -147,7 +148,8 @@ def test_a_damaged_file_reads_as_nothing_saved(file_db, tmp_path, content):
     (tmp_path / "answers").mkdir()
     path = tmp_path / "answers" / "real.json"
     path.write_bytes(content if isinstance(content, bytes) else content.encode())
-    assert plan_inputs.load_all(db) == {"retirement": None, "tax_rates": None, "loans": None, "updated_at": None}
+    assert plan_inputs.load_all(db) == {"retirement": None, "tax_rates": None, "loans": None, "tax_estimate": None, "what_if": None,
+        "monthly_review": None, "updated_at": None}
     plan_inputs.save(db, "tax_rates", json.dumps(RATES).encode())
     assert plan_inputs.load(db, "tax_rates")[0] == RATES
 

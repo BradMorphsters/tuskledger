@@ -47,8 +47,8 @@ export default function StaleBanner() {
     case 'offline':
       title = "Can't reach your laptop";
       detail = lastSyncedAt
-        ? `Showing data from ${formatRelative(lastSyncedAt)}. Same Wi-Fi as the laptop?`
-        : 'No connection yet — make sure the laptop is on the same Wi-Fi.';
+        ? `Showing data from ${formatRelative(lastSyncedAt)}. Away from home, check that Tailscale is on.`
+        : 'No connection yet — make sure the laptop is on, and on the same Wi-Fi or Tailscale.';
       tone = colors.warning;
       toneBg = colors.warningBg;
       break;

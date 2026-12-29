@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, renderHook } from '@testing-library/react'
+import { act, render, renderHook } from '@testing-library/react'
 
 vi.mock('../api/client', () => ({ getPlanInputs: vi.fn(), savePlanInputs: vi.fn() }))
-const toast = vi.fn()
-vi.mock('../components/Toast', () => ({ useToast: () => ({ toast }) }))
 import { getPlanInputs, savePlanInputs } from '../api/client'
-import { SAVE_DELAY, unsavedKey, usePlanInputs } from './usePlanInputs'
+import { SAVE_DELAY, refusedFields, unsavedKey, usePlanInputs } from './usePlanInputs'
+import PlanInputsNotice from '../components/PlanInputsNotice'
 import {
   DEFAULTS, STORAGE_KEY, formFromServer, formToServer, isDefaultForm, loadForm,
 } from '../components/retirement/shared'
@@ -17,7 +16,9 @@ const options = {
   isDefault: v => v.n === 1,
 }
 const stored = () => JSON.parse(localStorage.getItem(KEY))
-const refuse = status => Object.assign(new Error('no'), { status })
+const refuse = (status, ...locs) =>
+  Object.assign(new Error('no'), { status, detail: locs.map(loc => ({ loc, msg: 'no' })) })
+const notice = state => render(<PlanInputsNotice state={state} />).container.textContent
 const mount = async () => {
   const hook = renderHook(() => usePlanInputs('tax_rates', options))
   await act(async () => {})
@@ -27,7 +28,6 @@ const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DE
 
 beforeEach(() => {
   vi.useFakeTimers()
-  toast.mockReset()
   getPlanInputs.mockReset().mockResolvedValue({ tax_rates: null })
   savePlanInputs.mockReset().mockResolvedValue({})
 })
@@ -117,29 +117,41 @@ describe('usePlanInputs', () => {
     expect((await mount()).result.current[0]).toEqual({ n: 9 })
   })
 
-  it('says so once when the server refuses a value, and again only after a save worked', async () => {
+  it('names the refused box, keeps the value, and stops once a save works', async () => {
     const { result } = await mount()
     const save = async n => { act(() => result.current[1]({ n })); await settle() }
-    savePlanInputs.mockRejectedValue(refuse(422))
+    savePlanInputs.mockRejectedValue(refuse(422, ['ltcg']))
     await save(400)
-    await save(401)
-    expect(toast).toHaveBeenCalledTimes(1)
-    expect(toast.mock.calls[0][0].message).toContain('tax rates')
+    expect(result.current[0]).toEqual({ n: 400 })
+    expect(stored()).toEqual({ n: 400 })
+    const text = notice(result.current[2])
+    expect(text).toContain('Out of range: long-term rate.')
+    expect(text).toContain('kept in this browser but not saved to the laptop')
     savePlanInputs.mockResolvedValue({})
     await save(3)
-    savePlanInputs.mockRejectedValue(refuse(422))
-    await save(402)
-    expect(toast).toHaveBeenCalledTimes(2)
+    expect(result.current[2]).toBeNull()
   })
 
-  it('stays quiet when the server is away or read-only', async () => {
+  it('says nothing on a read-only device, and only that it will retry when the server is away', async () => {
     const { result } = await mount()
-    for (const e of [new Error('offline'), refuse(403)]) {
+    const fail = async e => {
       savePlanInputs.mockRejectedValue(e)
       act(() => result.current[1](v => ({ n: v.n + 1 })))
       await settle()
+      return notice(result.current[2])
     }
-    expect(toast).not.toHaveBeenCalled()
+    expect(await fail(refuse(403))).toBe('')
+    expect(await fail(new Error('offline'))).toContain('Will retry')
+  })
+
+  it('reads the boxes out of the server\'s answer', () => {
+    const at = (...loc) => ({ loc })
+    expect(refusedFields([
+      at('current_age'), at('ss_annual', 'constrained-float'), at('ss_annual', 'literal'),
+      at('overrides', 'liab-1', 'payment'), at('one_time_expenses', 0, 'age'), at('body', 'ltcg'), at(),
+    ])).toEqual(['your age', 'SS annual', 'loan payment', 'one-time events', 'long-term rate'])
+    expect(refusedFields('too large')).toEqual([])
+    expect(notice({ kind: 'refused', fields: [] })).toContain('A value is out of range.')
   })
 
   it('runs on the browser copy when the server is unreachable', async () => {

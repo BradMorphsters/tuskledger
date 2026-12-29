@@ -159,7 +159,7 @@ function encodeWav(float32, sampleRate) {
 }
 
 // Pull complete sentences out of a growing buffer: terminal punctuation FOLLOWED BY whitespace
-// (so "$848,415.21" mid-number doesn't split). The tail without trailing space stays buffered
+// (so "$1,234.56" mid-number doesn't split). The tail without trailing space stays buffered
 // until the next chunk or the final flush.
 const SENT_RE = /[\s\S]*?[.!?]+(?=\s)/g
 

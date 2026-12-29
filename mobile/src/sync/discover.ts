@@ -23,7 +23,7 @@
  * rotated their SESSION_SECRET) and the phone should keep pointing
  * at the original.
  */
-import { fetchManifest } from './api';
+import { findLaptop, forgetRoute, isLaptopAt } from './connect';
 import { loadPairedHost, savePairedHost } from './storage';
 
 interface ZeroconfService {
@@ -121,46 +121,24 @@ export async function discoverPairedHost(
 }
 
 /**
- * Try to discover the paired laptop and silently update the cached
- * baseUrl if its IP has moved. Called on app foreground BEFORE the
- * sync runs, so a stale IP doesn't cause a phantom "offline" state.
+ * Make sure we can find the laptop, updating the saved home address if it
+ * has moved. Called on app foreground BEFORE the sync runs, so a stale IP
+ * doesn't cause a phantom "offline" state.
  *
- * Returns true if a swap happened (callers can use this to log /
- * surface a tiny "rediscovered" indicator if desired). Returns false
- * if discovery wasn't possible OR the cached IP was already correct.
- *
- * Two safety checks before swapping:
- *   1. The discovered service's host_id must match the cached one
- *      (handled in discoverPairedHost).
- *   2. After updating the baseUrl, fetch /manifest with the new URL
- *      AND the existing token. If the manifest call fails, revert
- *      the swap — we caught a different host_id matching by collision,
- *      or the new IP was for a brief moment and is already gone.
+ * Returns true if the address changed. The new one is only kept once the
+ * laptop we paired with has answered there (see connect.ts).
  */
 export async function rediscoverIfNeeded(): Promise<boolean> {
   const cached = await loadPairedHost();
   if (!cached) return false;
+  forgetRoute(); // we may be on another network than last time
+  if (await findLaptop(cached)) return false;
 
   const svc = await discoverPairedHost();
-  if (!svc) return false;
-
-  const ipv4 = svc.addresses.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
-  if (!ipv4) return false;
-  const candidateBaseUrl = `http://${ipv4}:${svc.port}`;
-  if (candidateBaseUrl === cached.baseUrl) return false;
-
-  // Speculative update — try the manifest with the new URL. If it
-  // succeeds, keep the swap. If not, restore the old one.
-  const speculative = { ...cached, baseUrl: candidateBaseUrl };
-  await savePairedHost(speculative);
-  try {
-    const m = await fetchManifest();
-    if (m.host_id !== cached.hostId) {
-      throw new Error('host_id changed mid-flight');
-    }
-    return true;
-  } catch {
-    await savePairedHost(cached);
-    return false;
-  }
+  const ipv4 = svc?.addresses.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
+  if (!svc || !ipv4) return false;
+  const baseUrl = `http://${ipv4}:${svc.port}`;
+  if (baseUrl === cached.baseUrl || !(await isLaptopAt(baseUrl, cached.hostId))) return false;
+  await savePairedHost({ ...cached, baseUrl });
+  return true;
 }

@@ -403,7 +403,7 @@ export function HsaTracker() {
                           step="0.01"
                           value={config[a.id]?.per_paycheck_amount || ''}
                           onChange={e => updateConfig(a.id, { per_paycheck_amount: Number(e.target.value) || 0 })}
-                          placeholder="e.g. 171.66"
+                          placeholder="e.g. 150.00"
                           style={hsaInputStyle}
                         />
                       </HsaField>

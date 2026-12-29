@@ -536,13 +536,15 @@ def test_tax_block_leaves_out_retirement_accounts(client, hdr, db, factory, hous
 
 
 def test_measured_gain_leaves_out_what_has_no_cost_basis(client, hdr, factory, household):
-    """The web counts a balance without a basis as gain; `measured` doesn't."""
+    """A balance without a cost basis is no gain, in the web's total or in `measured`."""
     factory.account(name="Plan", type="investment", subtype="401k", current_balance=5000.0)
     factory.security("sec-c", ticker_symbol="CCC")
     factory.holding(household["investment"].id, "sec-c", quantity=1, institution_value=500.0)
     factory.commit()
     d = _doc(client, hdr, "investments")
-    assert d["totals"]["gain"] == 5600.0
+    assert d["totals"]["gain"] == 100.0
+    web = client.get("/api/investments/summary").json()
+    assert (web["total_gain_loss"], web["gain_measured_value"], web["gain_unmeasured_value"]) == (100.0, 1500.0, 5500.0)
     assert d["totals"]["measured"]["gain"] == 100.0 and d["totals"]["measured"]["holdings_share"] == 0.75
     assert {a["name"]: a["measured"] and a["measured"]["gain"] for a in d["accounts"]} == {
         "Plan": None, "Brokerage": 100.0}

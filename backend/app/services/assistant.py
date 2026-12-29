@@ -10,13 +10,16 @@ deterministic summary when the local model is off/unreachable.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date
 from typing import Optional
 
 from app.config import settings
-from app.services.llm_ollama import LLMUnavailable, OllamaClient
+from app.services.llm_ollama import LLMUnavailable
 
 from app.services import assistant_persona as persona
+
+_log = logging.getLogger(__name__)
 
 _SYSTEM = persona.system("""You are handed a JSON `snapshot` of PRE-COMPUTED facts (net worth,
 spending, portfolio, top merchants, and a research read on the user's tracked securities, including
@@ -72,25 +75,9 @@ def _num(b, *path, default=None):
 
 
 def _template(question: str, snap: dict) -> str:
-    """Deterministic, non-AI answer when the local model is off — a plain read of the snapshot."""
-    bits: list[str] = []
-    nw = snap.get("net_worth_change") or {}
-    if nw.get("net_worth") is not None or nw.get("current") is not None:
-        val = nw.get("net_worth", nw.get("current"))
-        chg = nw.get("change") or nw.get("delta")
-        bits.append(f"Net worth is about ${float(val):,.0f}" + (f" ({'+' if (chg or 0) >= 0 else ''}{float(chg):,.0f} over the window)" if chg is not None else "") + ".")
-    sp = snap.get("spending_total") or {}
-    if sp.get("total") is not None or sp.get("spending") is not None:
-        bits.append(f"Spending in the window is about ${float(sp.get('total', sp.get('spending'))):,.0f}.")
-    res = snap.get("research") or {}
-    al = (res.get("alerts") or [])
-    highs = [a for a in al if a.get("severity") == "high"]
-    if highs:
-        bits.append(f"Top research flag: {highs[0].get('message')}")
-    if not bits:
-        bits.append("I don't have that in the current snapshot — try the Dashboard or Research tab.")
-    bits.append("(Local model is off — this is a plain read of your numbers.)")
-    return " ".join(bits)
+    """Deterministic, non-AI answer for when the retrieval brain itself fails — the same plain read
+    of the snapshot the briefing uses, so the fallback can't drift from the keys the bundles publish."""
+    return _briefing_text(snap) + " (That's a plain read of your numbers — I couldn't work out a specific answer to that one.)"
 
 
 def _user_prompt(question: str, snap: dict, history: Optional[list] = None) -> str:
@@ -113,7 +100,7 @@ def prepare(db, question: str, history: Optional[list] = None) -> tuple:
 
 
 _BRIEF_SYSTEM = persona.system("""You're greeting the owner with a short proactive read of their
-finances. You're handed an already-computed plain-text read plus the JSON snapshot it came from.
+finances. You're handed an already-computed plain-text read.
 Rephrase it as ONE warm, natural spoken greeting of 1–3 short sentences. Keep every number and name
 EXACTLY as given; invent nothing.""")
 
@@ -126,8 +113,13 @@ def _briefing_text(snap: dict) -> str:
     if val is not None and not nw.get("no_data"):
         s = f"Net worth is about ${float(val):,.0f}"
         chg = nw.get("change_dollars")
-        if chg is not None and not nw.get("change_unreliable"):
-            s += f", {'up' if float(chg) >= 0 else 'down'} ${abs(float(chg)):,.0f} {nw.get('horizon_label', 'recently')}"
+        # `baseline_truncated` = the history doesn't reach back to the start of the window, so the
+        # "change" is over a shorter span than its label says. State the level, not a misleading move.
+        if chg is not None and not nw.get("baseline_truncated"):
+            if abs(float(chg)) < 0.5:                 # "up $0 today" is noise
+                s += f", unchanged {nw.get('horizon_label', 'recently')}"
+            else:
+                s += f", {'up' if float(chg) >= 0 else 'down'} ${abs(float(chg)):,.0f} {nw.get('horizon_label', 'recently')}"
         bits.append(s + ".")
     sp = snap.get("spending_total") or {}
     spv = sp.get("total_spent_dollars")
@@ -150,19 +142,27 @@ def briefing(db) -> dict:
     Deterministic text is the ground truth; the local model only rephrases it. Never raises."""
     snap = gather_snapshot(db)
     base = _briefing_text(snap)
-    if not settings.LLM_ENABLED:
+    from app.services import grounding
+    from app.services.llm_ollama import ready_client
+    client = ready_client()
+    if client is None:
         return {"source": "template", "briefing": base, "snapshot": snap}
     try:
-        client = OllamaClient(base_url=settings.LLM_URL, model=settings.LLM_MODEL)
-        if not client.health():
-            return {"source": "template", "briefing": base, "snapshot": snap}
         user = ("Today's read (already computed — rephrase as a warm 1–3 sentence spoken greeting, "
-                "keep every number EXACTLY, add no new figures):\n" + base
-                + "\n\nsnapshot:\n" + json.dumps(snap, indent=2, default=str))
-        text = client.complete(_BRIEF_SYSTEM, user)
-    except (LLMUnavailable, Exception):  # noqa: BLE001
+                "keep every number EXACTLY, add no new figures):\n" + base)
+        text = (client.complete(_BRIEF_SYSTEM, user) or "").strip()
+    except LLMUnavailable:
         return {"source": "template", "briefing": base, "snapshot": snap}
-    return {"source": "ollama", "briefing": text or base, "snapshot": snap}
+    except Exception:  # noqa: BLE001 — never fail the greeting, but don't hide a real bug either
+        _log.exception("briefing rephrase failed")
+        return {"source": "template", "briefing": base, "snapshot": snap, "withheld": "error"}
+    # This text is read aloud, where a wrong number leaves no receipt. It goes out only if it is a
+    # faithful rephrase of `base`: same figures, same directions, nothing dropped.
+    ok, why = grounding.check(text, [], source=base) if text else (False, "empty")
+    if not ok:
+        _log.info("briefing rephrase withheld (%s); using the computed wording", why)
+        return {"source": "template", "briefing": base, "snapshot": snap, "withheld": why}
+    return {"source": "ollama", "briefing": text, "snapshot": snap}
 
 
 def answer(db, question: str, history: Optional[list] = None) -> dict:

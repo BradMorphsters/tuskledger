@@ -41,7 +41,7 @@ from sqlalchemy.orm import Session
 from app.models import NetWorthSnapshot, Transaction
 from app.routers.bills import collect_upcoming_bills
 from app.services.budget_health import budget_adherence
-from app.services.merchant_normalizer import normalize as normalize_merchant
+from app.services.merchant_normalizer import normalize as normalize_merchant, same_merchant_key
 from app.services.recurring import detect_streams
 from app.services.safe_to_spend import next_paycheck
 from app.services.transaction_view import expand
@@ -54,10 +54,26 @@ _NEW_MERCHANT_LOOKBACK_DAYS = 730
 _LARGE_TXN_LOOKBACK_DAYS = 365
 _LARGE_TXN_MULTIPLE = 2.0
 _LARGE_TXN_MIN_PRIOR_OCCURRENCES = 3
+# At a store where orders range widely (Amazon, Costco), twice the median is an
+# ordinary order. A charge must also top nearly everything paid there before.
+_LARGE_TXN_HISTORY_PERCENTILE = 0.9
 _PRICE_HIKE_LOOKBACK_DAYS = 365
 _PRICE_HIKE_THRESHOLD_PCT = 25.0
 
 _TOP_N = 5
+
+
+def is_large(amount: float, history: list[float]) -> Optional[float]:
+    """The merchant's typical amount when `amount` is unusually large for it,
+    else None. Shared with the Monthly Review."""
+    if not history or len(history) < _LARGE_TXN_MIN_PRIOR_OCCURRENCES:
+        return None
+    ordered = sorted(history)
+    median_amt = ordered[len(ordered) // 2]
+    high = ordered[min(len(ordered) - 1, int(len(ordered) * _LARGE_TXN_HISTORY_PERCENTILE))]
+    if amount > median_amt * _LARGE_TXN_MULTIPLE and amount > high:
+        return median_amt
+    return None
 
 
 def _merchant_key(t: Transaction) -> str:
@@ -171,17 +187,13 @@ def _notable(db: Session, week_start: datetime.date, week_end: datetime.date) ->
         .distinct()
         .all()
     )
-    seen_merchants = {
-        normalize_merchant(mn or nm or "").lower()
-        for mn, nm in prior_rows
-        if (mn or nm)
-    }
+    seen_merchants = {same_merchant_key(mn or nm) for mn, nm in prior_rows if (mn or nm)}
     new_merchant_hits: dict[str, float] = defaultdict(float)
     for t in cur_txns:
         if t.amount is None or t.amount <= _NEW_MERCHANT_MIN_AMOUNT:
             continue
         norm = normalize_merchant(t.merchant_name or t.name or "")
-        if norm and norm.lower() not in seen_merchants:
+        if norm and same_merchant_key(norm) not in seen_merchants:
             new_merchant_hits[norm] = max(new_merchant_hits[norm], t.amount)
     new_merchants = [
         {"merchant": m, "amount": round(a, 2)}
@@ -202,9 +214,9 @@ def _notable(db: Session, week_start: datetime.date, week_end: datetime.date) ->
     )
     merchant_history: dict[str, list[float]] = defaultdict(list)
     for amount, mn, nm in hist_rows:
-        norm = normalize_merchant(mn or nm or "")
-        if norm:
-            merchant_history[norm.lower()].append(amount)
+        key = same_merchant_key(mn or nm)
+        if key:
+            merchant_history[key].append(amount)
     large_txns = []
     for t in cur_txns:
         if t.amount is None or t.amount <= 0:
@@ -212,11 +224,8 @@ def _notable(db: Session, week_start: datetime.date, week_end: datetime.date) ->
         norm = normalize_merchant(t.merchant_name or t.name or "")
         if not norm:
             continue
-        hist = merchant_history.get(norm.lower())
-        if not hist or len(hist) < _LARGE_TXN_MIN_PRIOR_OCCURRENCES:
-            continue
-        median_amt = sorted(hist)[len(hist) // 2]
-        if t.amount > median_amt * _LARGE_TXN_MULTIPLE:
+        median_amt = is_large(t.amount, merchant_history.get(same_merchant_key(norm)))
+        if median_amt is not None:
             large_txns.append({
                 "merchant": norm,
                 "date": t.date.isoformat(),

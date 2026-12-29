@@ -1027,7 +1027,7 @@ def test_aggregate_by_symbol_sort_by_absolute_magnitude():
 
 def test_aggregate_by_symbol_handles_wash_disallowed_separately():
     """Wash disallowed amounts get summed into their own field so the
-    UI can show both raw realized AND disallowed in the per-symbol table."""
+    UI can show both what counts AND what was postponed."""
     txns = [
         _txn(D(2026, 1, 1), "buy", 10, 100.0, txn_id="b1"),
         _txn(D(2026, 3, 1), "sell", 10, 80.0, txn_id="s1"),     # -200 loss
@@ -1037,7 +1037,27 @@ def test_aggregate_by_symbol_handles_wash_disallowed_separately():
     rolled = aggregate_by_symbol(r["matches"])
     assert len(rolled) == 1
     assert rolled[0]["wash_disallowed"] == 200.0
-    assert rolled[0]["realized"] == -200.0  # raw, not adjusted
+    assert rolled[0]["realized"] == 0.0  # postponed, so it doesn't count yet
+    assert rolled[0]["st_realized"] == 0.0
+
+
+def test_aggregate_by_symbol_counts_a_chained_wash_once():
+    """Two washes in a row, then everything sold: the per-symbol figure is the
+    cash actually lost, and matches the headline."""
+    txns = [
+        _txn(D(2026, 1, 1), "buy", 10, 100.0, txn_id="b1"),
+        _txn(D(2026, 3, 1), "sell", 10, 80.0, txn_id="s1"),
+        _txn(D(2026, 3, 15), "buy", 10, 85.0, txn_id="b2"),
+        _txn(D(2026, 4, 15), "sell", 10, 75.0, txn_id="s2"),
+        _txn(D(2026, 5, 1), "buy", 10, 70.0, txn_id="b3"),
+        _txn(D(2026, 8, 1), "sell", 10, 72.0, txn_id="s3"),
+    ]
+    r = compute_realized_pnl(txns)
+    (row,) = aggregate_by_symbol(r["matches"])
+    assert row["wash_disallowed"] == 500.0          # 200, then 300 with it rolled in
+    assert row["realized"] == -280.0                # 2,270 received - 2,550 paid
+    assert row["realized"] == r["summary"]["net_realized"]
+    assert [x["symbol"] for x in top_winners_losers([row])["losers"]] == [row["symbol"]]
 
 
 def test_aggregate_by_symbol_empty_input():

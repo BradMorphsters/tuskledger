@@ -9,8 +9,10 @@ async function request(path, options = {}) {
   });
   if (!res.ok) {
     const error = await res.json().catch(() => ({ detail: res.statusText }));
-    const err = new Error(error.detail || 'Request failed');
+    // A 422's detail is a list of refused fields, not a sentence.
+    const err = new Error((typeof error.detail === 'string' && error.detail) || 'Request failed');
     err.status = res.status;
+    err.detail = error.detail;
     throw err;
   }
   return res.json();
@@ -809,3 +811,20 @@ export const importCsv = (accountId, file) => {
     body: fd,
   }).then(r => r.ok ? r.json() : r.json().catch(() => ({ detail: r.statusText })).then(e => Promise.reject(new Error(e.detail || r.statusText))));
 };
+
+// Whole-year tax estimate. `form` is this year's answers as the page holds
+// them (omit to use the saved ones); `whatIf` is a set of moves to try. Sent
+// on the query string so a read-only device can still ask.
+export const getTaxEstimate = (year, form, whatIf) => {
+  const params = new URLSearchParams();
+  if (year) params.set('year', String(year));
+  if (form) params.set('form', JSON.stringify(form));
+  if (whatIf && Object.keys(whatIf).length) params.set('what_if', JSON.stringify(whatIf));
+  return request(`/tax/estimate?${params.toString()}`);
+};
+// Connected what-if plan: loans, goals, cash and investments on one timeline.
+export const getHouseholdPlan = (inputs) =>
+  request(`/plan/what-if${inputs ? `?inputs=${encodeURIComponent(JSON.stringify(inputs))}` : ''}`);
+// Month-end review: what needs a look, and the month's summary.
+export const getMonthlyReview = (month) =>
+  request(`/review/month${month ? `?month=${month}` : ''}`);

@@ -18,7 +18,13 @@
  *   - Every text colour is at least 4.5:1 on bg, surface and
  *     surfaceElevated in both palettes. Re-check when changing one.
  */
-import { StyleSheet, useColorScheme } from 'react-native';
+import {
+  StyleSheet,
+  useColorScheme,
+  type ImageStyle,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
 import { Easing } from 'react-native-reanimated';
 import { useThemeStore } from './state/themeStore';
 
@@ -107,6 +113,20 @@ export const lightColors: Palette = {
   warningBg: 'rgba(138, 79, 0, 0.12)',
 
   onAccent: '#ffffff',
+};
+
+/**
+ * The app icon's own colours, for the lock, the app-switcher cover and the
+ * launch screen. The same in light and dark, like the icon. app.json's
+ * launch screen is `bg` too, so launch runs into the lock.
+ */
+export const brandColors = {
+  bg: '#123f37',
+  mint: '#7bc0a0',
+  ivory: '#f9f3e9',
+  /** Small print on `bg`. */
+  soft: '#b4d3c6',
+  onMint: '#0c2f28',
 };
 
 /** One-off colours that don't earn a Palette slot. */
@@ -212,6 +232,8 @@ export function useTheme(): Theme {
   return themes[system === 'light' ? 'light' : 'dark'];
 }
 
+type Styles = Record<string, ViewStyle | TextStyle | ImageStyle>;
+
 /**
  * Theme-aware StyleSheet.create. Call at module level, use the returned
  * hook in the component:
@@ -222,9 +244,7 @@ export function useTheme(): Theme {
  *
  * Each scheme's sheet is created on first use and then reused.
  */
-export function makeStyles<T extends StyleSheet.NamedStyles<T>>(
-  factory: (t: Theme) => T,
-): () => T {
+export function makeStyles<const T extends Styles>(factory: (t: Theme) => T): () => T {
   const cache: Partial<Record<Scheme, T>> = {};
   return function useStyles() {
     const theme = useTheme();

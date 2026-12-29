@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models import Transaction
@@ -86,25 +87,6 @@ what shifted vs the trailing 3-month baseline, then close with the
 most notable single merchant or anomaly. End. Do not write a sign-off.
 """
 
-
-# Demo narrative shown when the request is in demo mode. Intentionally
-# slightly varied wording across paragraphs so screenshots don't look
-# like obvious template text. Numbers below match the demo seed data
-# (see backend/scripts/seed_demo.py for the source of truth — if you
-# change the seed materially, update this string too).
-DEMO_NARRATIVE = (
-    "You spent $4,287 month-to-date, running about 12% below your "
-    "trailing 3-month baseline. The drop is concentrated in Shopping "
-    "(-$340) and Travel (-$210) — both categories you went heavy on in "
-    "March that have settled back to their usual pace.\n\n"
-    "Food & Dining is the one category up meaningfully (+$84), driven "
-    "almost entirely by three weekend Whole Foods runs. Subscription "
-    "spend is flat. Recurring bills are tracking on schedule with no "
-    "surprise increases this cycle.\n\n"
-    "The standout single transaction this month is a $487 Stripe "
-    "deposit — your second-largest business inflow since February. "
-    "Nothing else jumps out as anomalous."
-)
 
 
 @dataclass
@@ -199,11 +181,14 @@ _SPARSE_MAX_TXN_COUNT = 5
 
 def _query_period_spending(db: Session, period_start: date, period_end: date):
     """Return all spending transactions in [period_start, period_end]
-    (inclusive, both ends). Excludes transfers and income."""
+    (inclusive, both ends), refunds included as negative lines. Excludes
+    transfers and income."""
     return db.query(Transaction).filter(
         Transaction.date >= period_start,
         Transaction.date <= period_end,
-        Transaction.amount > 0,
+        # Money out, plus refunds, which net against spending (same rule as
+        # the Dashboard tiles this card sits beside).
+        or_(Transaction.amount > 0, Transaction.is_refund.is_(True)),
         Transaction.is_transfer.is_(False),
     ).all()
 
@@ -406,3 +391,45 @@ def build_user_prompt(bundle: InsightsBundle) -> str:
         f"```json\n{bundle.as_prompt_json()}\n```\n\n"
         f"Write the dashboard narrative now."
     )
+
+
+def describe(bundle: InsightsBundle) -> str:
+    """The summary in fixed wording, from the same figures the model gets.
+    Demo mode shows this: it needs no Ollama, and it agrees with the rest of
+    the page."""
+    def money(n: float) -> str:
+        return f"${abs(n):,.0f}"
+
+    def names(items: list[str]) -> str:
+        return " and ".join([", ".join(items[:-1]), items[-1]] if len(items) > 1 else items)
+
+    if bundle.period_total_spending <= 0:
+        return f"There is no spending to describe in {bundle.period_label} yet."
+
+    so_far = " so far" if bundle.period_kind == "mtd" else ""
+    text = f"You spent {money(bundle.period_total_spending)} in {bundle.period_label}{so_far}"
+    pct = bundle.period_vs_baseline_pct
+    if pct is None:
+        text += "."
+    elif abs(pct) < 3:
+        text += ", in line with your average for the three months before."
+    else:
+        text += f", {abs(pct):.0f}% {'above' if pct > 0 else 'below'} your average for the three months before."
+    paragraphs = [text]
+
+    if bundle.categories_up:
+        top = bundle.categories_up[0]
+        text = f"{top.category} is up the most, by {money(top.delta_amount)}"
+        text += f", mainly {names(top.top_merchants[:2])}." if top.top_merchants else "."
+        rest = [f"{c.category} (+{money(c.delta_amount)})" for c in bundle.categories_up[1:]]
+        if rest:
+            text += f" {names(rest)} {'are' if len(rest) > 1 else 'is'} also higher."
+        paragraphs.append(text)
+    if bundle.categories_down:
+        less = [f"{c.category} (-{money(c.delta_amount)})" for c in bundle.categories_down]
+        paragraphs.append(f"You spent less than usual on {names(less)}.")
+    big = bundle.notable_largest_transaction
+    if big:
+        when = date.fromisoformat(big["date"])
+        paragraphs.append(f"The largest single payment was {money(big['amount'])} to {big['merchant']} on {when:%B} {when.day}.")
+    return "\n\n".join(paragraphs)

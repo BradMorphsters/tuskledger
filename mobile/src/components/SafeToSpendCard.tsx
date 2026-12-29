@@ -16,11 +16,13 @@
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { affordability, parseAmount, type AffordResult } from '../insights/afford';
+import { estimateEnded } from '../insights/fresh';
 import { useMask } from '../privacy';
 import type { SafeToSpendWire } from '../sync/types';
 import {
   formatCurrency,
   formatDate,
+  formatRelative,
   makeStyles,
   type Palette,
   radius,
@@ -34,6 +36,8 @@ import SectionHeader from './SectionHeader';
 
 interface Props {
   data: SafeToSpendWire;
+  /** Local 'YYYY-MM-DD'. */
+  today: string;
   /** ISO timestamp the payload was generated (for the footer). */
   generatedAt?: string;
 }
@@ -64,7 +68,7 @@ function verdictCopy(r: AffordResult, data: SafeToSpendWire, colors: Palette): {
   }
 }
 
-export default function SafeToSpendCard({ data, generatedAt }: Props) {
+export default function SafeToSpendCard({ data, today, generatedAt }: Props) {
   const { colors, type, scheme } = useTheme();
   const styles = useStyles();
   const { mask, say } = useMask();
@@ -89,6 +93,22 @@ export default function SafeToSpendCard({ data, generatedAt }: Props) {
     [amount, data],
   );
 
+  if (estimateEnded(data, today)) {
+    return (
+      <>
+        <SectionHeader label="Safe to spend" />
+        <Card>
+          <Text style={type.small}>
+            The last estimate ran to {formatDate(data.next_paycheck_date)}, which has passed. A new one comes
+            with the next sync from your laptop.
+          </Text>
+        </Card>
+      </>
+    );
+  }
+
+  // Worth saying once it isn't today's.
+  const age = generatedAt && data.as_of.slice(0, 10) < today ? ` from ${formatRelative(generatedAt)}` : '';
   const positive = data.safe_to_spend >= 0;
   const payday = formatDate(data.next_paycheck_date);
   const paydayLabel =
@@ -108,7 +128,7 @@ export default function SafeToSpendCard({ data, generatedAt }: Props) {
     <>
       <SectionHeader
         label="Safe to spend"
-        right={<Text style={type.small}>estimate</Text>}
+        right={<Text style={type.small}>estimate{age}</Text>}
       />
       <Card elevated>
         <View accessible accessibilityLabel={`Safe to spend ${say(formatCurrency(data.safe_to_spend))} ${paydayLabel}`}>

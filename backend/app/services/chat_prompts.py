@@ -43,7 +43,7 @@ from typing import Callable, Optional
 
 from sqlalchemy.orm import Session, joinedload
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
 from app.models import (
     Account,
@@ -64,6 +64,13 @@ from app.services.snapshot_balances import balance_signs, net_contributions
 # single-question conversational answers (one short paragraph rather
 # than 2-3 paragraphs). Hard rules are non-negotiable: the model only
 # restates numbers it was given.
+# What counts on the spending side of the ledger, app-wide: money out, plus
+# refunds (negative, flagged is_refund), which come OFF spending instead of
+# counting as income. The Dashboard and the weekly digest already work this
+# way; the AI answers have to agree with the tiles beside them.
+_SPEND_SIDE = or_(Transaction.amount > 0, Transaction.is_refund.is_(True))
+
+
 CHAT_SYSTEM_PROMPT = """You are a concise financial assistant answering
 a single question in the user's personal finance dashboard. You will be
 given a JSON object of pre-computed facts.
@@ -269,7 +276,7 @@ def _build_spending_total_bundle(db: Session, horizon: str, *, today: Optional[d
     period_txns = db.query(Transaction).filter(
         Transaction.date >= start,
         Transaction.date <= end,
-        Transaction.amount > 0,
+        _SPEND_SIDE,
         Transaction.is_transfer.is_(False),
     ).all()
 
@@ -290,7 +297,7 @@ def _build_spending_total_bundle(db: Session, horizon: str, *, today: Optional[d
             .filter(
                 Transaction.date >= prior_start,
                 Transaction.date <= prior_end,
-                Transaction.amount > 0,
+                _SPEND_SIDE,
                 Transaction.is_transfer.is_(False),
             )
             .with_entities(Transaction.amount)
@@ -324,7 +331,7 @@ def _build_spending_total_bundle(db: Session, horizon: str, *, today: Optional[d
         "horizon_days": days,
         "period_start": start.isoformat(),
         "period_end": end.isoformat(),
-        "transaction_count": len(period_txns),
+        "transaction_count": sum(1 for t in period_txns if t.amount > 0),
         "total_spent_dollars": total,
         "top_categories": [
             {"category": cat, "amount_dollars": round(amt, 2)}
@@ -572,6 +579,10 @@ def _build_portfolio_status_bundle(db: Session, horizon: str, *, today: Optional
     total_value = 0.0
     total_invested = 0.0
     total_cost = 0.0
+    # Value of the holdings whose cost is known: the only ones a gain can be
+    # measured on. A holding with no recorded cost (most retirement-plan
+    # funds) used to count its whole value as gain.
+    total_measured = 0.0
     cost_known = False
     holdings_data: list[tuple[float, str | None, str | None, bool]] = []
     for h in holdings:
@@ -580,8 +591,10 @@ def _build_portfolio_status_bundle(db: Session, horizon: str, *, today: Optional
         is_cash = bool(h.security and h.security.is_cash_equivalent)
         if not is_cash:
             total_invested += value
-            if h.cost_basis is not None:
+            # A cost of exactly zero is how a plan says "not reported".
+            if h.cost_basis is not None and h.cost_basis > 0:
                 total_cost += float(h.cost_basis)
+                total_measured += value
                 cost_known = True
         ticker = h.security.ticker_symbol if h.security else None
         sec_name = h.security.name if h.security else None
@@ -612,10 +625,11 @@ def _build_portfolio_status_bundle(db: Session, horizon: str, *, today: Optional
     total_value = round(total_value, 2)
     total_invested = round(total_invested, 2)
     total_cost = round(total_cost, 2) if cost_known else None
-    # Gain/loss is invested-minus-cost (NOT value-minus-cost). For users
-    # whose entire portfolio has known cost basis these match; for users
-    # with cash sleeves or manual accounts they diverge significantly.
-    gain_loss = round(total_invested - total_cost, 2) if cost_known else None
+    # Gain/loss covers only the holdings with a recorded cost: their value
+    # minus their cost. Cash, manual accounts and holdings with no cost on
+    # file are left out of both sides.
+    total_measured = round(total_measured, 2)
+    gain_loss = round(total_measured - total_cost, 2) if cost_known else None
     gain_loss_pct = (
         round((gain_loss / total_cost) * 100, 1)
         if cost_known and total_cost
@@ -723,13 +737,16 @@ def _build_portfolio_status_bundle(db: Session, horizon: str, *, today: Optional
         "total_portfolio_value_dollars": total_value,
         "total_invested_value_dollars": total_invested,
         "total_cost_basis_dollars": total_cost,
+        "value_of_holdings_with_known_cost_dollars": total_measured if cost_known else None,
+        "value_with_no_cost_on_file_dollars": round(total_invested - total_measured, 2),
         "unrealized_gain_loss_dollars": gain_loss,
         "unrealized_gain_loss_percent": gain_loss_pct,
         "gain_loss_definition": (
-            "unrealized_gain_loss_dollars = total_invested_value_dollars "
-            "(non-cash holdings + manual investment account balances) "
-            "MINUS total_cost_basis_dollars. It does NOT use "
-            "total_portfolio_value_dollars (which includes cash sleeves)."
+            "unrealized_gain_loss_dollars = value_of_holdings_with_known_cost_dollars "
+            "MINUS total_cost_basis_dollars. It covers ONLY the holdings that have "
+            "a recorded cost. If value_with_no_cost_on_file_dollars is above zero, "
+            "say the gain covers only part of the portfolio. Never compare the gain "
+            "with total_portfolio_value_dollars or total_invested_value_dollars."
         ),
         "top_holdings": top_holdings,
         "comparison": comparison,
@@ -783,7 +800,7 @@ def _build_overspending_bundle(db: Session, horizon: str, *, today: Optional[dat
         .filter(
             Transaction.date >= month_start,
             Transaction.date <= today,
-            Transaction.amount > 0,
+            _SPEND_SIDE,
             Transaction.is_transfer.is_(False),
         )
         .all()
@@ -853,7 +870,7 @@ def _build_top_merchants_bundle(db: Session, horizon: str, *, today: Optional[da
         .filter(
             Transaction.date >= start,
             Transaction.date <= end,
-            Transaction.amount > 0,
+            _SPEND_SIDE,
             Transaction.is_transfer.is_(False),
         )
         .all()
@@ -867,7 +884,8 @@ def _build_top_merchants_bundle(db: Session, horizon: str, *, today: Optional[da
         m = (t.merchant_name or t.name or "Unknown").strip()
         b = by_merch.setdefault(m, {"merchant": m, "total": 0.0, "count": 0})
         b["total"] += t.amount
-        b["count"] += 1
+        b["count"] += 1 if t.amount > 0 else 0
+    by_merch = {m: b for m, b in by_merch.items() if b["total"] > 0}   # fully refunded → not spending
     top = sorted(by_merch.values(), key=lambda x: x["total"], reverse=True)[:5]
     overall_total = round(sum(x["total"] for x in by_merch.values()), 2)
     return {
@@ -1058,7 +1076,7 @@ def _build_savings_rate_bundle(db: Session, horizon: str, *, today: Optional[dat
         .filter(
             Transaction.date >= last_90,
             Transaction.date <= today,
-            Transaction.amount > 0,
+            _SPEND_SIDE,
             Transaction.is_transfer.is_(False),
         )
         .scalar()
@@ -1199,58 +1217,3 @@ def build_user_prompt(prompt_id: str, horizon: str, bundle: dict) -> str:
         f"```json\n{json.dumps(bundle, indent=2)}\n```\n\n"
         f"Write the answer now."
     )
-
-
-# ─── Demo answers ──────────────────────────────────────────────────────
-#
-# Same trick as DEMO_NARRATIVE in insights_narrative.py — short canned
-# strings keyed by prompt_id so demo mode renders something useful even
-# without Ollama installed. Numbers approximately match the seed data;
-# update if the seed materially changes.
-DEMO_ANSWERS: dict[str, dict[str, str]] = {
-    "spending_total": {
-        "today": "You've spent about $48 today across two transactions, mostly groceries.",
-        "1w": "You've spent roughly $1,180 over the past 7 days, with Food & Dining the biggest category at $420.",
-        "1mo": "Spending is around $4,287 over the past 30 days — about 8% below your prior 30-day pace.",
-        "1yr": "Total spending over the past 12 months is about $52,400, with Housing and Food & Dining the two largest buckets.",
-    },
-    "net_worth_change": {
-        "1d": "Your net worth is about $612,400 today, basically flat day-over-day.",
-        "1w": "Net worth sits at about $612,400, up roughly $1,800 (+0.3%) over the past week.",
-        "1mo": "Net worth is about $612,400, up roughly $7,200 (+1.2%) over the past month.",
-        "1yr": "Net worth is about $612,400, up roughly $58,000 (+10.5%) over the past year.",
-    },
-    "upcoming_bills": {
-        "7d": "Two bills are due in the next 7 days, totaling about $2,140 — mortgage on the 5th and a Chase card statement on the 7th.",
-        "30d": "Five bills are due in the next 30 days, totaling about $4,860, with the mortgage being the largest at $2,012.",
-    },
-    "portfolio_status": {
-        "today": "Your portfolio is worth about $284,300 today, with an unrealized gain of roughly $32,800 (+13%).",
-        "1w": "Portfolio sits at about $284,300, an unrealized gain of about $32,800. Total assets are up roughly $2,100 over the past week.",
-        "1mo": "Portfolio is at about $284,300 with an unrealized gain near $32,800; total assets are up roughly $5,400 over the past month.",
-        "1yr": "Portfolio is around $284,300 with an unrealized gain of about $32,800. Total assets are up roughly $42,600 over the past year — note this is the change in total assets, not just investments.",
-    },
-    "overspending": {
-        "now": "Two categories are over budget this month: Restaurants by $85 and Shopping by $40. Groceries is at 92% — close to the cap.",
-    },
-    "top_merchants": {
-        "1w": "Whole Foods leads at $312 over the past 7 days, followed by Costco ($186) and Shell ($73).",
-        "1mo": "Whole Foods is your top merchant at $1,240 over the past 30 days (about 11% of spending), then Costco ($720) and Amazon ($590).",
-        "1yr": "Whole Foods leads the year at $14,200, followed by Costco ($8,300) and Amazon ($6,400).",
-    },
-    "income_total": {
-        "1w": "About $2,800 in deposits hit your accounts over the past 7 days. Note this is bank-visible only — payroll deferrals aren't counted.",
-        "1mo": "Roughly $11,600 in deposits over the past 30 days. Pre-tax retirement contributions don't traverse the bank, so this is a floor.",
-        "1yr": "Around $138,400 in deposits over the past 12 months. Excludes 401(k) payroll deferrals, which Plaid can't see.",
-    },
-    "stale_accounts": {
-        "now": "All accounts are up to date.",
-    },
-    "savings_rate": {
-        "now": "Your bank-visible savings rate is about 22% over the past 90 days. Pre-tax 401(k) deferrals would push the true rate higher.",
-    },
-}
-
-
-def demo_answer(prompt_id: str, horizon: str) -> Optional[str]:
-    return DEMO_ANSWERS.get(prompt_id, {}).get(horizon)

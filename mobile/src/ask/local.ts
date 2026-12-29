@@ -18,16 +18,22 @@
  * versa — "on Amazon" is a store, "at restaurants" is a category.
  *
  * Safe-to-spend, payday, and anomaly answers come from the insights cached
- * at the last sync (laptop-computed); they are labelled as such.
+ * at the last sync (laptop-computed), and loan, goal, retirement and
+ * investment answers from its documents; they are labelled as such.
  *
  * No model, no network. When the laptop is reachable the screen never calls
  * this — the laptop's grounded assistant is richer and covers far more.
  */
 import { getDb } from '../db/sqlite';
 import { budgetProgress, netWorth, upcomingBills } from '../db/queries';
+import { useDocsStore } from '../docs/store';
+import type { DocData, DocKey } from '../docs/types';
+import { digestIsCurrent, estimateEnded } from '../insights/fresh';
 import { useInsightsStore } from '../insights/store';
 import { budgetState } from '../spending/breakdown';
-import { formatCurrency, formatDate } from '../theme';
+import { localToday } from '../spending/months';
+import { formatCurrency, formatCurrencyWhole, formatDate, formatRelative } from '../theme';
+import { goalsAnswer, investmentsAnswer, loansAnswer, retirementAnswer, type DocAnswer } from './fromDocs';
 import type { LocalIntent, Period } from './intent';
 
 export interface LocalAnswer {
@@ -398,6 +404,7 @@ async function balance(account: string | null): Promise<LocalAnswer> {
 }
 
 async function debtTotal(): Promise<LocalAnswer> {
+  if (await mirrorIsEmpty()) return NOT_SYNCED;
   const db = await getDb();
   const rows = await db.getAllAsync<{ name: string; bal: number | null }>(
     `SELECT COALESCE(custom_name, name) AS name, current_balance AS bal FROM accounts WHERE type IN ('credit','loan') AND COALESCE(status, 'active') != 'closed' ORDER BY current_balance DESC`);
@@ -411,7 +418,21 @@ async function debtTotal(): Promise<LocalAnswer> {
   };
 }
 
+/** Nothing has synced yet (fresh install, mid first sync, or a rebuilt mirror): say so instead of "$0". */
+async function mirrorIsEmpty(): Promise<boolean> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ n: number }>(
+    `SELECT (SELECT COUNT(*) FROM accounts) + (SELECT COUNT(*) FROM manual_assets) AS n`);
+  return !row?.n;
+}
+
+const NOT_SYNCED: LocalAnswer = {
+  answer: "This phone hasn't synced your accounts yet, so I can't answer that here. Sync from Settings when you're on your home Wi-Fi.",
+  basis: 'No accounts in the local copy',
+};
+
 async function netWorthAnswer(): Promise<LocalAnswer> {
+  if (await mirrorIsEmpty()) return NOT_SYNCED;
   const nw = await netWorth();
   return { answer: `Your net worth is ${formatCurrency(nw.net)} — ${formatCurrency(nw.assets)} in assets against ${formatCurrency(nw.liabilities)} owed.`, basis: 'As of your last sync · includes manually tracked assets' };
 }
@@ -459,7 +480,7 @@ async function paymentMade(what: 'mortgage' | 'card' | 'rent' | 'payment', perio
 
 async function budget(category: string | null): Promise<LocalAnswer> {
   const bp = await budgetProgress();
-  if (!bp || bp.rows.length === 0) return { answer: "There's no budget set for this month.", basis: LOCAL };
+  if (!bp || bp.rows.length === 0) return { answer: 'This phone has no budget for this month. If you set one on the laptop, it arrives with the next sync.', basis: LOCAL };
   if (category) {
     const c = category.toLowerCase();
     const pats = categoryPatterns(c).map((p) => p.replace(/%/g, ''));
@@ -492,9 +513,16 @@ function insights() {
   return useInsightsStore.getState().insights;
 }
 
-function affordability(amount: number | null): LocalAnswer {
+/** Past its payday the estimate counts money and bills that are gone. */
+const ended = (date: string): LocalAnswer => ({
+  answer: `My last estimate only ran to ${formatDate(date)}, and that has passed. I need a sync with your laptop for a new one.`,
+  basis: CACHED,
+});
+
+function affordability(amount: number | null, now: Date): LocalAnswer {
   const sts = insights()?.safe_to_spend;
   if (!sts) return { answer: "I don't have a safe-to-spend estimate cached yet — it arrives with the next sync from your laptop.", basis: CACHED };
+  if (estimateEnded(sts, localToday(now))) return ended(sts.next_paycheck_date);
   const payday = formatDate(sts.next_paycheck_date);
   if (amount == null) {
     return { answer: `Your safe-to-spend estimate is ${formatCurrency(sts.safe_to_spend)} until ${payday} — checking cash minus bills due and your usual spending before then. Tell me an amount and I'll check it.`, basis: CACHED };
@@ -512,6 +540,7 @@ function affordability(amount: number | null): LocalAnswer {
 function nextPaycheck(now: Date): LocalAnswer {
   const sts = insights()?.safe_to_spend;
   if (!sts) return { answer: "I don't have a paycheck projection cached yet — it arrives with the next sync.", basis: CACHED };
+  if (estimateEnded(sts, localToday(now))) return ended(sts.next_paycheck_date);
   const d = new Date(sts.next_paycheck_date + 'T00:00:00');
   const days = Math.round((d.getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86400000);
   const when = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
@@ -535,21 +564,34 @@ function unusual(): LocalAnswer {
   return { answer: `Week of ${formatDate(d.week_start)}: ${parts.join('; ')}.`, basis: CACHED };
 }
 
-function briefing(): LocalAnswer {
+function briefing(now: Date): LocalAnswer {
   const d = insights()?.weekly_digest;
   if (!d) return { answer: "I don't have a summary cached yet — pull down to sync with your laptop.", basis: CACHED };
   const h = d.happened;
   const dir = h.spend_delta.amount > 0 ? 'up' : 'down';
-  const parts = [`This week you spent ${formatCurrency(h.spend)}, ${dir} ${formatCurrency(Math.abs(h.spend_delta.amount))} from last week, and ${formatCurrency(h.income)} came in.`];
+  const today = localToday(now);
+  const current = digestIsCurrent(d, today);
+  const parts = [`${current ? 'This week' : `In the week to ${formatDate(d.week_end)}`} you spent ${formatCurrency(h.spend)}, ${dir} ${formatCurrency(Math.abs(h.spend_delta.amount))} from ${current ? 'last week' : 'the week before'}, and ${formatCurrency(h.income)} came in.`];
   if (d.net_worth?.delta != null) parts.push(`Net worth ${d.net_worth.delta >= 0 ? 'up' : 'down'} ${formatCurrency(Math.abs(d.net_worth.delta))} since ${formatDate(d.net_worth.prior_date ?? d.net_worth.date)}.`);
-  if (d.coming.bills.length) parts.push(`Next up: ${d.coming.bills[0].name} due ${formatDate(d.coming.bills[0].date)}.`);
+  const next = d.coming.bills.find((b) => b.date >= today);
+  if (next) parts.push(`Next up: ${next.name} due ${formatDate(next.date)}.`);
   if (d.budget_status) parts.push(`${d.budget_status.on_pace} of ${d.budget_status.lines} budget categories on pace.`);
   return { answer: parts.join(' '), basis: CACHED };
 }
 
+// ── answers from the cached documents (laptop-computed at last sync) ─────
+
+function fromDoc<K extends DocKey>(key: K, build: (d: DocData[K]) => DocAnswer): LocalAnswer {
+  const doc = useDocsStore.getState().docs[key];
+  if (!doc) return { answer: "That isn't on this phone yet. It arrives with the next sync from your laptop.", basis: CACHED };
+  return { ...build(doc.data as DocData[K]), basis: `Worked out by your laptop ${formatRelative(doc.fetchedAt)}` };
+}
+
+const fmt = { money: formatCurrencyWhole, day: formatDate };
+
 function help(): LocalAnswer {
   return {
-    answer: "Ask me about your own numbers: what you spent this month or at a store, balances and net worth, what's due, how the budget is doing, or whether something fits before payday. I only read — I never change anything.",
+    answer: "Ask me about your own numbers: what you spent this month or at a store, balances and net worth, what's due, how the budget, loans, goals, investments or retirement plan are doing, or whether something fits before payday. I only read — I never change anything.",
     basis: 'Answered on this phone',
   };
 }
@@ -557,7 +599,7 @@ function help(): LocalAnswer {
 export async function answerLocally(intent: LocalIntent, now: Date = new Date()): Promise<LocalAnswer> {
   switch (intent.kind) {
     case 'help': return help();
-    case 'briefing': return briefing();
+    case 'briefing': return briefing(now);
     case 'spend_total': return spendTotal(intent.period);
     case 'spend_category': return spendCategory(intent.category, intent.period);
     case 'spend_merchant': return spendMerchant(intent.merchant, intent.period, intent.lastOnly, intent.visits);
@@ -575,8 +617,12 @@ export async function answerLocally(intent: LocalIntent, now: Date = new Date())
     case 'upcoming_bills': return bills(intent.name, intent.biggest, intent.withinDays);
     case 'payment_made': return paymentMade(intent.what, intent.period);
     case 'budget_status': return budget(intent.category);
-    case 'affordability': return affordability(intent.amount);
+    case 'affordability': return affordability(intent.amount, now);
     case 'next_paycheck': return nextPaycheck(now);
     case 'unusual': return unusual();
+    case 'loan_payoff': return fromDoc('loans', (d) => loansAnswer(d, intent.loan, fmt));
+    case 'goals': return fromDoc('goals', (d) => goalsAnswer(d, intent.emergency, localToday(now), fmt));
+    case 'retirement': return fromDoc('retirement', (d) => retirementAnswer(d, fmt));
+    case 'investments': return fromDoc('investments', (d) => investmentsAnswer(d, fmt));
   }
 }

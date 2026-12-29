@@ -320,8 +320,7 @@ export async function applySync(
       // so deletions on the laptop side propagate. Otherwise an
       // incremental sync that returns no rows for a category that
       // got merged on the laptop would leave stale rows here forever.
-      // Snapshots are append-only so no wipe needed for them on a full
-      // sync — re-inserts will INSERT OR REPLACE on the unique date.
+      // The response carries a year of net worth snapshots.
       await db.execAsync(`
         DELETE FROM accounts;
         DELETE FROM transactions;
@@ -329,6 +328,7 @@ export async function applySync(
         DELETE FROM holdings;
         DELETE FROM manual_assets;
       `);
+      if (extra.netWorthSnapshots?.length) await db.execAsync('DELETE FROM net_worth_snapshots;');
     }
 
     // Batch upserts using prepareAsync/executeAsync/finalizeAsync.

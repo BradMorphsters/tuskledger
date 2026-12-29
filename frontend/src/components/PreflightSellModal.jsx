@@ -64,6 +64,7 @@ export default function PreflightSellModal({ position, currentPrice, onClose }) 
     const t = setTimeout(() => {
       preflightSell({
         plaid_security_id: position.plaid_security_id,
+        sell_account_id: position.account_id ?? null,
         quantity: Number(quantity),
         price: Number(price),
       })

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.database import demo_engine, get_db
+from app.database import get_db, is_demo_session
 from app.services import plan_inputs
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -22,12 +22,12 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 def get_plan_inputs(db: Session = Depends(get_db)):
     """Each section as last saved, or null. `demo` tells the page not to copy
     the browser's own answers into the demo."""
-    return {**plan_inputs.load_all(db), "demo": demo_engine is not None and db.get_bind() is demo_engine}
+    return {**plan_inputs.load_all(db), "demo": is_demo_session(db)}
 
 
 @router.put("/plan-inputs/{section}")
 async def put_plan_inputs(
-    section: Literal["retirement", "tax_rates", "loans"],
+    section: Literal["retirement", "tax_rates", "loans", "tax_estimate", "what_if", "monthly_review"],
     request: Request,
     db: Session = Depends(get_db),
 ):

@@ -132,6 +132,13 @@ def _collapse_repeat(text: str) -> str:
     return text
 
 
+def same_merchant_key(raw: Optional[str]) -> str:
+    """One key for every spelling of a merchant: "US Postal Service"
+    and "U.S. Postal Service" are the same place. For asking "have I
+    paid here before", never for display."""
+    return re.sub(r"[^a-z0-9]+", "", (normalize(raw or "") or "").lower())
+
+
 def normalize(raw: Optional[str]) -> Optional[str]:
     """Return a readable merchant name for the given raw description.
 

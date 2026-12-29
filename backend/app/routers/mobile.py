@@ -38,11 +38,16 @@ Pairing flow (high level):
                                           ──► returns long-lived token
   phone  → GET  /api/mobile/sync?since=…  (X-Device-Token)
                                           ──► JSON delta
+
+Before sending its token the phone asks GET /hello (no auth) whether the
+address it has really is its laptop.
 """
 from __future__ import annotations
 
 import datetime
 import hashlib
+import ipaddress
+import os
 import secrets
 import socket
 import time
@@ -66,6 +71,7 @@ from app.models import (
     Security,
     Transaction,
 )
+from app.services.bonjour import _host_id
 from app.utils import utcnow
 
 
@@ -154,6 +160,32 @@ def _detect_lan_ip() -> Optional[str]:
         return None
     finally:
         s.close()
+
+
+# Tailscale gives every device an address from this range.
+_TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _detect_tailscale_ip() -> Optional[str]:
+    """This machine's Tailscale address, or None when Tailscale is off.
+
+    Same routing-table trick as _detect_lan_ip, aimed at Tailscale's own
+    service address (100.100.100.100): only a running Tailscale routes it
+    through its tunnel, so only then is the local end a Tailscale address.
+    No packet is sent. Some mobile carriers use the same range for ordinary
+    addresses, hence the comparison with the default route's address.
+    """
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("100.100.100.100", 53))
+        ip = s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+    if ipaddress.ip_address(ip) not in _TAILSCALE_NET or ip == _detect_lan_ip():
+        return None
+    return ip
 
 
 # ─── Auth dependency ────────────────────────────────────────────────────
@@ -264,6 +296,17 @@ class ManifestResponse(BaseModel):
             "showing it if the laptop won't honor it."
         ),
     )
+    remote_url: Optional[str] = Field(
+        default=None,
+        description=(
+            "Where the phone can reach this laptop away from home: its "
+            "Tailscale address. None while Tailscale is off."
+        ),
+    )
+
+
+class HelloResponse(BaseModel):
+    host_id: str
 
 
 class AccountOut(BaseModel):
@@ -540,7 +583,6 @@ def pair_start(
     # Honor TUSKLEDGER_PUBLIC_HOST if set — overrides auto-detection
     # for cases where the phone reaches the laptop via a non-default
     # interface (e.g. travel router, Tailscale, etc.).
-    import os
     host = os.environ.get("TUSKLEDGER_PUBLIC_HOST") or host
 
     port = int(os.environ.get("TUSKLEDGER_PORT", "8000"))
@@ -633,6 +675,14 @@ def pair_claim(
     )
 
 
+@router.get("/hello", response_model=HelloResponse)
+def hello():
+    """Which Tusk Ledger is this? No auth: the phone asks before it sends its
+    token, so a stranger's device that happens to have the laptop's address on
+    another Wi-Fi never receives it. Bonjour already announces the same id."""
+    return HelloResponse(host_id=_host_id())
+
+
 # ─── Authenticated mobile endpoints ─────────────────────────────────────
 
 @router.get("/manifest", response_model=ManifestResponse)
@@ -645,14 +695,13 @@ def manifest(
     still my paired Tusk Ledger laptop, not someone else who happens
     to occupy the same IP today."
     """
-    # host_id is derived from SESSION_SECRET + a stable suffix so it
-    # changes if the user rotates their session secret (a clear "this
-    # is now a different installation" signal) but not on every boot.
-    host_id = hashlib.sha256(
-        f"{settings.SESSION_SECRET}:tuskledger-host".encode()
-    ).hexdigest()[:16]
+    tailscale_ip = _detect_tailscale_ip()
+    port = int(os.environ.get("TUSKLEDGER_PORT", "8000"))
     return ManifestResponse(
-        host_id=host_id,
+        # Derived from SESSION_SECRET + a stable suffix so it changes if the
+        # user rotates their session secret (a clear "this is now a different
+        # installation" signal) but not on every boot.
+        host_id=_host_id(),
         hostname=socket.gethostname(),
         app_name=settings.APP_NAME,
         server_time=utcnow(),
@@ -666,6 +715,7 @@ def manifest(
         # SyncResponse type just doesn't reference them.
         schema_version=6,
         demo_available=bool(settings.DEMO_ENABLED),
+        remote_url=f"http://{tailscale_ip}:{port}" if tailscale_ip else None,
     )
 
 

@@ -254,6 +254,9 @@ with NULLs, etc.).
 ls backend/backups/                                            # see what's available
 cp backend/tuskledger.db backend/tuskledger.db.broken          # forensics
 cp backend/backups/tuskledger-2026-04-25.db backend/tuskledger.db
+# JSON stores kept outside the DB, when that day has them
+cp backend/backups/tuskledger-2026-04-25.plan-inputs.json backend/var/plan_inputs/tuskledger.json
+cp backend/backups/tuskledger-2026-04-25.pay-schedule.json backend/var/pay_schedules/tuskledger.json
 ./start.sh
 ```
 

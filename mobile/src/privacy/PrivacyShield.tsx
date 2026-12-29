@@ -64,5 +64,5 @@ export default function PrivacyShield() {
 }
 
 const styles = StyleSheet.create({
-  fill: { ...StyleSheet.absoluteFillObject, zIndex: 9999, elevation: 9999 },
+  fill: { ...StyleSheet.absoluteFill, zIndex: 9999, elevation: 9999 },
 });

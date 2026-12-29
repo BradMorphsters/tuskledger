@@ -7,7 +7,7 @@
  */
 import { useScrollToTop } from '@react-navigation/native';
 import { ReactNode, useRef } from 'react';
-import { RefreshControl, ScrollView } from 'react-native';
+import { RefreshControl, ScrollView, type ScrollViewInstance } from 'react-native';
 import { useSyncStore } from '../sync/manager';
 import { refreshWithHaptic } from '../sync/refresh';
 import { layout, space, useTheme } from '../theme';
@@ -21,7 +21,7 @@ const content = {
 export default function HomeScroll({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
   const syncing = useSyncStore((s) => s.status === 'syncing');
-  const ref = useRef<ScrollView>(null);
+  const ref = useRef<ScrollViewInstance>(null);
   useScrollToTop(ref);
   return (
     <ScrollView

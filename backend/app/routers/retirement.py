@@ -32,6 +32,7 @@ from app.services.retirement_sim import (
     simulate_two_phase,
 )
 from app.services.tax import STATE_TAX_PRESETS
+from app.services.trading_tax import retirement_bucket
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
@@ -507,6 +508,7 @@ def retirement_projection(
         db.query(
             Account.id,
             Account.tax_bucket,
+            Account.subtype,
             Account.current_balance,
             Account.roth_split_pct,
         )
@@ -516,9 +518,11 @@ def retirement_projection(
     buckets = {"tax_deferred": 0.0, "roth": 0.0, "taxable": 0.0, "hsa": 0.0}
     excluded_total = 0.0  # tracked separately for the UI's transparency caption
     excluded_count = 0
-    for _id, tax_bucket, balance, roth_split in investable_accounts:
+    for _id, tax_bucket, subtype, balance, roth_split in investable_accounts:
         amt = float(balance or 0.0)
-        bucket = tax_bucket or "taxable"  # null → conservative default
+        # Unset → what the bank's subtype states outright (IRA, 401(k), HSA),
+        # else the conservative default, taxable.
+        bucket = retirement_bucket(tax_bucket, subtype)
         if bucket == "excluded":
             # Account is investment-typed but the user has flagged it as
             # not-really-retirement (e.g., balance is borrowed money owed

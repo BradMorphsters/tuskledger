@@ -15,7 +15,7 @@
  * doesn't carry and which local notifications never need. The phone
  * decides what to say from its own mirror at sync time and presents the
  * notification immediately (trigger: null). No device token leaves the
- * phone, which keeps the "your data stays on your home network" promise.
+ * phone, which keeps the "your data stays on your own devices" promise.
  */
 import { requireOptionalNativeModule } from 'expo';
 

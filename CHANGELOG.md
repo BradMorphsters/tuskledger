@@ -6,10 +6,212 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
 
 ## [Unreleased]
 
+### Fixed — what a test of the whole app turned up
+- **Unrealized gain no longer counts holdings with no recorded cost.** A fund
+  with no cost basis on file (most retirement-plan funds) had its whole value
+  counted as gain, on Investments, the Dashboard's Portfolio tile and in Ask
+  Tusk. The gain now covers only holdings with a known cost, and each place
+  says how much of the portfolio that is.
+- **One payoff date for a loan, everywhere.** Ask Tusk and the Net Worth debt
+  table amortized a mortgage with its whole monthly payment, escrow included,
+  and gave manual loans no interest, so they showed a payoff years earlier
+  than the Loans page and What If. They now use the Loans page's terms.
+- **"When will I be debt free?" answers for every loan**, with the date the
+  Loans page gives, instead of for the largest loan only. "When is the
+  mortgage paid off" no longer gets a payday answer.
+- **What If leaves a one-off bonus out of normal monthly pay.** A deposit more
+  than three times the usual one is left out of the average, and the page
+  says how much it left out. Type a figure to count it.
+- **Savings rate and stale-account answers were always withheld.** The number
+  check read "457" in "457 plan", or in an account's name, as an invented
+  figure. Bare numbers that appear in the data's own names and notes may now
+  be repeated as written, never as an amount or a percentage.
+- **A garbled amount ("$1,0234.56") is refused** by the number check even when
+  its pieces match other figures.
+- **"Groceries besides Costco" keeps the category.** It used to answer with
+  all spending less Costco.
+- **Fewer false alarms in Monthly Review, Weekly Digest and Insights.** Two
+  spellings of one merchant ("US" and "U.S.") are the same merchant, so the
+  second is not a first-time merchant. "Larger than usual" also needs the
+  charge to top nearly everything paid there before, which stops ordinary
+  orders at stores with a wide range from being flagged.
+- Demo data seeded before the Tax Estimate page existed gets its sample W-2
+  figures at the next start, instead of asking a visitor for wages.
+- Tax Estimate's table says "Federal: even" when nothing is owed either way,
+  like the headline above it.
+
+### Fixed — AI answers that didn't answer the question asked
+The figures below are from the fictional test household.
+- **"Besides", "excluding", "other than", "not counting" are understood.**
+  "How much did I spend besides groceries this month" used to answer with the
+  grocery total. Ask Tusk now subtracts what you named and shows both figures;
+  where it can't do the subtraction (net worth, biggest purchase) it says so.
+  The phone app's offline parser refuses these instead of answering wrongly.
+- **"Did I pay the electric bill" no longer says "Yes" about the mortgage.**
+  A "Yes" now needs the payee you named. A bill named by kind ("electric",
+  "internet") lists what was paid in that category instead.
+- **Two things asked about are both answered.** "At Grocer Mart and Mega Mart"
+  and "on groceries and dining" used to answer for the first one only.
+- **More time ranges are read**: "the last two weeks", "the last 6 months",
+  "a week ago", "two months ago". These used to fall back to 30 days (the
+  laptop) or this month (the phone) without saying so. A phone question with
+  a time it can't read now goes to the laptop instead.
+- **Refunds come off spending in every AI answer**, as they already did on
+  the Dashboard and in the Weekly Digest: Ask Tusk totals, the Ask panel's
+  spending answers and the Dashboard's AI summary. Answers say "after $45 in
+  refunds" when there were any.
+- "Has my spending gone up" compares months instead of listing odd charges.
+- Phone: a store name it can't read ("at Home") no longer returns the whole
+  month's total; "A&W" and "Total Wine" are read as stores; "how many
+  purchases did I make at Costco" is no longer an income question; net worth
+  and total debt say "not synced yet" instead of "$0" on an empty phone.
+
+### Added — Ask Tusk knows the planning pages
+- **Tax Estimate**: "how much tax will I owe", "am I getting a refund",
+  "what's my tax bracket". Uses the wages and withholding saved on the page,
+  and asks for them when they aren't there.
+- **What If**: "what if I paid an extra $200 a month on my loans", "what if I
+  spent $300 less a month", "what if I invested $500 more a month". Runs the
+  page's simulation with that one change.
+- **Monthly Review**: "how was last month", "anything to review for August".
+
+### Changed — every AI-written sentence is checked before it is shown
+- **One number check, used everywhere** (`services/grounding.py`). The old
+  check ignored the sign, let anything under 100 or within 1% through, and
+  ran on two of the seven places the local model writes text. The new one
+  matches each figure at the precision shown, and for a rephrase also rejects
+  a dropped figure, a flipped direction (up/down, more/less) or a yes turned
+  into a no. It now covers the spoken briefing, the Ask panel and the
+  Dashboard's AI summary as well.
+- **Text is checked first, then shown.** The Ask panel and the Dashboard
+  summary used to stream the model's words as they were generated, and the
+  summary was then cached for the day. They now show only text that passed,
+  and nothing unverified is cached.
+- **Ollama not running is no longer an error.** The Ask panel and the
+  Dashboard summary used to fail with a 503. They now show the same figures
+  in fixed wording, labelled "computed locally".
+- The briefing no longer states a net-worth change when the history is too
+  short for it (the guard read a field nothing ever set).
+
+
+### Added — Tax Estimate: what you'll owe or get back in April
+- **A whole-year federal and state estimate on a new Tax Estimate page.** It
+  joins the year's realized gains from Trading Tax, business profit, and the
+  interest and dividends the app can see with your wages and withholding, and
+  shows the balance at filing line by line. Tax years 2025 and 2026.
+- **You type in wages and withholding**, from each W-2 or your last pay stub.
+  A bank feed only shows take-home pay. Any figure the app filled in can be
+  typed over, and each year keeps its own answers on the laptop.
+- **An underpayment-penalty check**, against 90% of this year's tax or last
+  year's tax (110% over $150,000 of income).
+- **"What would a move change?"** Try a sale, a 401(k) or HSA contribution or
+  an estimated payment and see the tax change before you do it.
+- It is an estimate, not a return: no AMT, one flat state rate, and the page
+  lists what else it leaves out.
+
+### Added — What If: one change followed through loans, goals, cash and net worth
+- **A new What If page runs the household on one timeline.** Pay extra on
+  loans, change spending or pay, invest more, or add a one-time purchase or
+  windfall, and see the debt-free date, each goal's date, the lowest cash
+  balance and net worth years out, beside how things stand today.
+- **It starts from your accounts**: today's balances, each loan's rate and
+  payment, and a year's average pay and spending. Every assumption can be
+  typed over. Money left over stays in cash unless you choose to invest it.
+
+### Added — Monthly Review: close out the month on one page
+- **Everything in a month worth a second look, in one list**: charges with no
+  category, possible double charges, charges twice a merchant's usual, bills
+  that went up, first-time merchants and budget lines that ran over.
+- **Fix it or tick it off.** Pick a category in place, or mark an item fine.
+  When the list is clear, mark the month reviewed. Ticks and sign-offs are
+  saved on the laptop.
+- **How the month went**: income, spending, what was left and the change in
+  net worth, against last month and your six-month average.
+
+### Added — the phone app works away from home
+- **Sync and Ask work anywhere through Tailscale.** With Tailscale on the
+  laptop and the phone, the app learns the laptop's Tailscale address on its
+  next sync and uses it whenever it answers. No new pairing. The laptop has to
+  be awake with Tusk Ledger running.
+- **The phone checks who it is talking to before it sends its token.** On
+  another Wi-Fi it used to try the laptop's home address, token included, even
+  if that address belonged to someone else's device there.
+
+### Added — the phone app without the laptop
+- **Ask answers at once when the laptop can't be reached**, instead of waiting
+  up to 6 seconds for it each time. It can now also answer from the phone about
+  loan payoff dates, goals, the retirement plan and investments.
+- **"Resync from scratch" and demo mode no longer erase the phone's copy when
+  the laptop is out of reach.** A resync replaces the copy once the new one
+  arrives, and one that breaks off starts over instead of leaving gaps.
+- **Old estimates say so.** Safe to spend shows its age, and stops at the payday
+  it was made for. "This week" becomes "Week in review" once the week is over.
+
+### Changed — demo data has a two-year history that adds up
+- **Demo data runs from two years ago to today.** Balances, transactions, card
+  payments, holdings, trades and daily net worth come from one simulation, so
+  they agree with each other. The names, prices and amounts are made up.
+- **Refreshing dates the data to the current day**, not the day the backend
+  started. The app also rebuilds the demo at startup when its data is more than
+  a week old.
+- **AI Insights and Ask describe the demo's own numbers** instead of using
+  prewritten text that didn't match the page.
+- **Demo mode no longer shows the real trading agent or saved Ask feedback.**
+  Agent Trading is hidden, its API refuses demo sessions, and settings that the
+  browser stores are kept apart from the real ones.
+
+### Fixed — net worth milestones
+- **A milestone such as $250k is marked once**, the first time it is reached.
+  Hovering around the amount used to mark it every time.
+
+### Fixed — linked mortgage payments and escrow entries in spending
+- **A payment to a linked mortgage, auto or student loan counts as spending.**
+  Once the loan account was linked, the payment paired with the loan's own copy
+  of it and both were treated as a transfer. HELOC payments still are.
+- **Money "in" on a loan account is no longer a refund or income.** An escrow
+  tax payment there used to lower that month's spending.
+
+### Fixed — Trading Tax per-symbol results and the agent account
+- **"Realized" per symbol, and the top winners and losers, count a wash-sale
+  loss once.** They left out the add-back, so a loss postponed several times
+  was counted each time. The rows now add up to the headline net. The headline,
+  the tax estimate and Form 8949 were already right.
+- **"Wash disallowed" is gray once you've sold the replacement shares**, and
+  orange only for what is still locked. A note explains both. Selling part of
+  the replacement shares now releases that part.
+- **The year-end changeover.** A December loss is now disallowed when you buy
+  back in January; the earlier year's page and Form 8949 ignored that purchase.
+  Losses still locked at New Year stay in the "Wash-sale locked" tile. Earlier
+  years no longer list harvest candidates.
+- **The trading agent's account is included**, from the trades this app placed
+  there: gains, wash sales in either direction, Form 8949, the pre-flight and
+  the wash-sale watch. Trades made there by hand aren't seen. If that account is
+  also linked through Plaid, only the linked copy counts.
+
+### Fixed — "what if I sell" and untagged retirement accounts
+- **The Trading Tax pre-flight starts from the page's own figures.** It
+  counted sales inside a 401(k), IRA or HSA and from earlier years. It now
+  sells from the account you picked, still spots a replacement bought in any
+  other account, and declines shares held in a retirement account.
+- **Retirement recognises an account with no tax type set** when the bank's
+  label says what it is (IRA, 401(k), Roth, HSA). It used to count as taxable,
+  so the projection can change. Your own choice on the Accounts page still wins.
+- **The phone widget** says "Amounts hidden" when Hide amounts is on, and asks
+  to open the app when nothing has synced, instead of showing sample balances.
+### Changed — iPhone app 0.4.0: Expo SDK 58
+- **Moved from Expo SDK 54 to 58** (React Native 0.88, React 19.3), ready for
+  iOS 27. No screens or features changed. It needs iOS 16.4 or later, a new build
+  and Node 22.13 or later on the laptop.
+
+### Fixed — iPhone app's lock screen branding
+- **The lock, app-switcher cover, launch and pairing screens use the Tusk
+  Ledger logo**, not an elephant emoji. The first three also use the icon's greens.
+
 ### Fixed — net worth and overpaid debts
 - **An overpaid loan or card counts as a credit.** The Net Worth page, the
   Dashboard and the daily snapshot used to add the overpayment to what is
-  owed. The Net Worth page now marks it "credit".
+  owed. The Net Worth page now marks it "credit". Past days keep the figures
+  they had, so the chart can step once.
 - **Paying down debt no longer looks like a loss.** "Recent movement" on the
   Net Worth page, and Ask Tusk's answer about how net worth changed, added
   loan and card balances instead of subtracting them.
@@ -19,9 +221,11 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
   carryover again**, with the Trading Tax page's own figures. It used to say
   it couldn't compute them, always.
 - **A planning answer that can't be saved says so.** Retirement, Trading Tax
-  and Loans used to keep quiet when a value was out of range.
-- **Those answers are in the daily backup now**, beside the database's own
-  copy, as `backups/<name>-<date>.plan-inputs.json`.
+  and Loans used to keep quiet when a value was out of range. The page now
+  names the box.
+- **Those answers, and your pay-schedule corrections, are in the daily backup
+  now**, beside the database's own copy, as `<name>-<date>.plan-inputs.json`
+  and `<name>-<date>.pay-schedule.json`.
 
 ### Fixed — tax, loans and closed accounts
 - **Trading Tax counts taxable accounts only.** Sales inside a 401(k), IRA or

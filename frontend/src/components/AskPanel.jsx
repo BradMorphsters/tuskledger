@@ -25,7 +25,7 @@
  *   - error/setup  → human-readable detail from the backend's 503
  *
  * Demo mode + LLM disabled cases are both handled — the backend
- * returns canned text in demo mode, and falls back to a templated
+ * sends the numbers without prose, and this panel falls back to a templated
  * answer derived from the bundle when LLM_ENABLED is false. Either
  * way the panel renders something, never an empty state.
  */
@@ -81,9 +81,13 @@ function fallbackAnswerFromBundle(promptId, bundle) {
     if (bundle.no_data) return 'No portfolio holdings recorded yet.'
     const gl = bundle.unrealized_gain_loss_dollars
     const glPct = bundle.unrealized_gain_loss_percent
-    const glStr = gl != null
-      ? ` Unrealized gain/loss on the invested portion: ${fmt(gl)}${glPct != null ? ` (${glPct}%)` : ''}.`
-      : ''
+    const measured = bundle.value_of_holdings_with_known_cost_dollars
+    const unmeasured = bundle.value_with_no_cost_on_file_dollars
+    const glStr = gl == null
+      ? ''
+      : unmeasured > 0 && measured
+        ? ` Unrealized gain/loss: ${fmt(gl)}${glPct != null ? ` (${glPct}%)` : ''} on the ${fmt(measured)} of holdings with a recorded cost; ${fmt(unmeasured)} has no cost on file.`
+        : ` Unrealized gain/loss on the invested portion: ${fmt(gl)}${glPct != null ? ` (${glPct}%)` : ''}.`
     let cmpStr = ''
     if (bundle.comparison && !bundle.comparison.unavailable) {
       const c = bundle.comparison
@@ -734,17 +738,24 @@ function AssistantMessage({ state, onRetry, promptId }) {
   }
 
   // ready
-  const isDisabled = state.source === 'disabled'
-  // When LLM is off, synthesize a one-liner from the bundle so the
+  // 'fallback' = the local model is enabled but isn't answering right now, or
+  // its reply stated a figure that isn't in the computed numbers and was
+  // withheld. Either way the panel shows the computed one-liner.
+  const isFallback = state.source === 'fallback'
+  const isDisabled = state.source === 'disabled' || isFallback
+  const isDemo = state.source === 'demo'
+  // When LLM is off (demo mode never uses it), synthesize a one-liner from the bundle so the
   // panel still answers the question.
-  const text = isDisabled
+  const text = isDisabled || isDemo
     ? fallbackAnswerFromBundle(promptId, state.bundle)
     : state.answer
 
   const paragraphs = (text || '').split(/\n\n+/).filter(Boolean)
-  const provenance = isDisabled
+  const provenance = isFallback
+    ? 'computed locally · AI wording unavailable'
+    : isDisabled
     ? 'computed locally · LLM disabled'
-    : state.source === 'demo'
+    : isDemo
       ? 'demo data'
       : `local · ${state.model || 'ollama'}`
 

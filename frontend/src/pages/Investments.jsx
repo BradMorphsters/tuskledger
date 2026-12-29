@@ -90,7 +90,7 @@ export default function Investments() {
             value={formatCurrency(summary.total_value)}
           />
           <Stat
-            label={`Cost basis${summary.total_cost_basis === null ? ' (partial)' : ''}`}
+            label={`Cost basis${summary.total_cost_basis === null || summary.gain_unmeasured_value > 0 ? ' (partial)' : ''}`}
             value={formatCurrency(summary.total_cost_basis)}
             tone="neutral"
           />
@@ -108,6 +108,12 @@ export default function Investments() {
                     ({(summary.total_gain_loss >= 0 ? '+' : '') +
                       ((summary.total_gain_loss / summary.total_cost_basis) * 100).toFixed(1)}%)
                   </span>
+                )}
+                {summary.total_gain_loss !== null && summary.gain_unmeasured_value > 0 && (
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400, marginTop: 2 }}>
+                    On the {formatCurrency(summary.gain_measured_value)} of holdings with a recorded cost.{' '}
+                    {formatCurrency(summary.gain_unmeasured_value)} has no cost on file, so its gain isn't known.
+                  </div>
                 )}
               </>
             }

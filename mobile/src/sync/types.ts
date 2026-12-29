@@ -312,6 +312,8 @@ export interface ManifestResponse {
   schema_version: number;
   /** True if the laptop has DEMO_ENABLED=true and can serve synthetic data. */
   demo_available?: boolean;
+  /** The laptop's Tailscale address, http://100.x.y.z:8000. Null while Tailscale is off. */
+  remote_url?: string | null;
 }
 
 export interface PairClaimResponse {
@@ -321,8 +323,10 @@ export interface PairClaimResponse {
 }
 
 export interface PairedHost {
-  /** http://192.168.1.42:8000 etc — no trailing slash */
+  /** At home: http://192.168.1.42:8000 etc — no trailing slash */
   baseUrl: string;
+  /** Anywhere with Tailscale on. Learned from the manifest; see connect.ts. */
+  remoteUrl?: string;
   /** From the manifest. Identifies the specific Tusk Ledger install. */
   hostId: string;
   /** Friendly label, e.g. the laptop's hostname. From the manifest. */

@@ -17,7 +17,7 @@ export default function FirstRun({ failed }: { failed: boolean }) {
   ) : (
     <EmptyState
       title="Nothing here yet"
-      message="Pull down to sync with your laptop. Both need to be on the same Wi-Fi."
+      message="Pull down to sync with your laptop. Both need to be on the same Wi-Fi, or on Tailscale."
     />
   );
 }

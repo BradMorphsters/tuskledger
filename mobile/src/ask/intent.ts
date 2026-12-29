@@ -24,7 +24,8 @@
  *   lastOnly / visits), spend_compare, top_categories, biggest_expenses,
  *   subscriptions, average_spend, recent_transactions, income_total, cash_flow, balance,
  *   debt_total, net_worth, upcoming_bills (incl. biggest / withinDays),
- *   payment_made, budget_status, affordability, next_paycheck, unusual.
+ *   payment_made, budget_status, affordability, next_paycheck, unusual,
+ *   loan_payoff, goals, retirement, investments (from the cached documents).
  */
 
 export type Period = {
@@ -55,7 +56,13 @@ export type LocalIntent =
   | { kind: 'budget_status'; category: string | null }
   | { kind: 'affordability'; amount: number | null }
   | { kind: 'next_paycheck' }
-  | { kind: 'unusual' };
+  | { kind: 'unusual' }
+  | { kind: 'loan_payoff'; loan: LoanWord | null }
+  | { kind: 'goals'; emergency: boolean }
+  | { kind: 'retirement' }
+  | { kind: 'investments' };
+
+export type LoanWord = 'mortgage' | 'auto' | 'student' | 'personal' | 'heloc';
 
 function iso(d: Date): string {
   const y = d.getFullYear();
@@ -79,8 +86,32 @@ export function hasTimePhrase(q: string): boolean {
     || new RegExp(`\\b${MONTH_RE}\\b`).test(q);
 }
 
+const NUM_WORD: Record<string, number> = {
+  a: 1, an: 1, one: 1, two: 2, couple: 2, 'a couple': 2, three: 3, few: 3, 'a few': 3, four: 4, five: 5,
+  six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, eighteen: 18,
+};
+const N_RE = '(\\d{1,3}|a couple|a few|an?|one|two|couple|three|few|four|five|six|seven|eight|nine|ten|eleven|twelve|eighteen)';
+const num = (w: string): number => (/^\d+$/.test(w) ? parseInt(w, 10) : NUM_WORD[w] ?? 1);
+const cap = (w: string): string => w[0].toUpperCase() + w.slice(1);
+
 /** Resolve a time phrase to a period. Defaults to "this month". */
 export function resolvePeriod(q: string, now: Date): Period {
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  return resolveStated(q, now) ?? { label: 'this month', start: iso(new Date(y, m, 1)), end: iso(new Date(y, m + 1, 1)) };
+}
+
+/**
+ * The question names a time ("in the last 3 months", "this morning") that
+ * resolveStated can't turn into dates. Answering for the default month would
+ * be a confident wrong answer, so the parser gives these to the laptop.
+ */
+export function hasUnreadTimePhrase(q: string, now: Date): boolean {
+  return hasTimePhrase(q) && resolveStated(q, now) === null && !/\b(per|a|each|every) (week|month|year)\b(?! ago)/.test(q);
+}
+
+/** The period the question states, or null when it states none we understand. */
+export function resolveStated(q: string, now: Date): Period | null {
   const y = now.getFullYear();
   const m = now.getMonth();
   const today = new Date(y, m, now.getDate());
@@ -108,6 +139,49 @@ export function resolvePeriod(q: string, now: Date): Period {
     if (/\blast weekend\b/.test(q) && back < 2) sat.setDate(sat.getDate() - 7);
     const end = new Date(sat); end.setDate(sat.getDate() + 2);
     return { label: /\blast weekend\b/.test(q) ? 'last weekend' : 'this weekend', start: iso(sat), end: iso(end) };
+  }
+  // "3 days ago" (that day), "a week ago" (that week), "2 months ago" (that calendar month)
+  const ago = new RegExp(`\\b${N_RE}(?: of)? (day|week|month|year)s? ago\\b`).exec(q);
+  if (ago) {
+    const n = num(ago[1]);
+    if (ago[2] === 'day') {
+      const s = new Date(today); s.setDate(s.getDate() - n);
+      const e = new Date(s); e.setDate(s.getDate() + 1);
+      return { label: `${MONTHS[s.getMonth()].slice(0, 3).replace(/^./, (c) => c.toUpperCase())} ${s.getDate()}`, start: iso(s), end: iso(e) };
+    }
+    if (ago[2] === 'week') {
+      const e = new Date(today); e.setDate(e.getDate() - 7 * n + 1);
+      const s = new Date(e); s.setDate(e.getDate() - 7);
+      const last = new Date(e); last.setDate(e.getDate() - 1);
+      return { label: `the week ending ${cap(MONTHS[last.getMonth()].slice(0, 3))} ${last.getDate()}`, start: iso(s), end: iso(e) };
+    }
+    if (ago[2] === 'month') {
+      const s = new Date(y, m - n, 1);
+      return { label: cap(MONTHS[s.getMonth()]), start: iso(s), end: iso(new Date(y, m - n + 1, 1)) };
+    }
+    return { label: String(y - n), start: iso(new Date(y - n, 0, 1)), end: iso(new Date(y - n + 1, 0, 1)) };
+  }
+  // "the last two weeks", "past 6 months", "last 2 years" — rolling, back from today
+  const span = new RegExp(`\\b(?:last|past|previous|prior)\\s+${N_RE}(?: of)?\\s+(week|month|year)s\\b`).exec(q);
+  if (span) {
+    const n = num(span[1]);
+    const s = new Date(today);
+    if (span[2] === 'week') s.setDate(s.getDate() - 7 * n);
+    else if (span[2] === 'month') s.setMonth(s.getMonth() - n);
+    else s.setFullYear(s.getFullYear() - n);
+    return { label: `the last ${n} ${span[2]}${n === 1 ? '' : 's'}`, start: iso(s), end: iso(tomorrow) };
+  }
+  if (/\b(last|past|this) quarter\b|\b(last|past) 90 days\b/.test(q)) {
+    const s = new Date(today); s.setDate(s.getDate() - 90);
+    return { label: 'the last 90 days', start: iso(s), end: iso(tomorrow) };
+  }
+  if (/\b(past|previous) year\b/.test(q)) {
+    const s = new Date(today); s.setFullYear(s.getFullYear() - 1);
+    return { label: 'the last 12 months', start: iso(s), end: iso(tomorrow) };
+  }
+  if (/\bpast month\b/.test(q)) {
+    const s = new Date(today); s.setDate(s.getDate() - 29);
+    return { label: 'the last 30 days', start: iso(s), end: iso(tomorrow) };
   }
   // "last N days" / "past N days"
   const nd = /\b(?:last|past|previous)\s+(\d{1,3})\s+days\b/.exec(q);
@@ -146,7 +220,10 @@ export function resolvePeriod(q: string, now: Date): Period {
     const name = MONTHS[mi];
     return { label: name[0].toUpperCase() + name.slice(1), start: iso(new Date(yr, mi, 1)), end: iso(new Date(yr, mi + 1, 1)) };
   }
-  return { label: 'this month', start: iso(new Date(y, m, 1)), end: iso(new Date(y, m + 1, 1)) };
+  if (/\b(this month|month[ -]to[ -]date|mtd)\b/.test(q)) {
+    return { label: 'this month', start: iso(new Date(y, m, 1)), end: iso(new Date(y, m + 1, 1)) };
+  }
+  return null;
 }
 
 /** Remove time words and punctuation so the object of the question is what's left. */
@@ -155,13 +232,19 @@ function stripNoise(s: string): string {
     .replace(/\b(this|last|previous|past|the)\s+(month|week|weekend|year|\d+\s+days)\b/g, ' ')
     .replace(new RegExp(`\\bsince\\s+${MONTH_RE}\\b`, 'g'), ' ')
     .replace(new RegExp(`\\b(in|for|during|back in)?\\s*${MONTH_RE}\\b`, 'g'), ' ')
-    .replace(/\b(today|yesterday|ytd|year to date|so far|in total|total|altogether|usually|typically|on average|per|each|a|every)\b/g, ' ')
+    .replace(/\b(today|yesterday|ytd|year to date|so far|in total|altogether|usually|typically|on average|per|each|every)\b/g, ' ')
+    // "total" and "a" are noise only as filler — "Total Wine" and "A&W" are stores.
+    .replace(/\btotal\b(?!\s+[a-z])/g, ' ')
+    .replace(/\ba\b(?![&'.-]\w)/g, ' ')
     .replace(/[?.!,]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 const NON_RECURRING = /\b(non[- ]?recurring|one[- ]?off|one[- ]?time|not recurring|non[- ]?subscription)\b/;
+// "Leave this out" words. No offline query does the subtraction, and the
+// category/store extractors would grab the excluded word and answer about it.
+const EXCLUDE = /\b(excluding|exclude|except for|except|besides|other than|not counting|not including|apart from|aside from|outside of|ignoring|leaving out|leave out|without|minus)\b/;
 const SPEND_VERB = /\b(spent|spend|spending|paid|pay|paying|cost|blow|blew|dropped|drop|bought|buy|purchases?|expenses?|charges?)\b/;
 const HOW_MUCH = /\b(how much|what did|what have|what've|what'?s|total)\b/;
 const OBJECT_STOP = /^(all|everything|home|work|the store|it|that|things|stuff|money|cash)$/;
@@ -170,7 +253,7 @@ function tail(q: string, prep: string): string | null {
   const m = new RegExp(`\\b(?:${prep})\\s+(?:my\\s+)?([a-z0-9][a-z0-9 &'.-]{1,40}?)\\s*$`).exec(stripNoise(q));
   if (!m) return null;
   const v = m[1].trim().replace(/\s+(account|store|shop)$/, '');
-  return v && !OBJECT_STOP.test(v) ? v : null;
+  return v && !OBJECT_STOP.test(v) && !/^(the|a|an|my|our)$/.test(v) ? v : null;
 }
 
 function parseAmount(q: string): number | null {
@@ -182,6 +265,17 @@ function parseAmount(q: string): number | null {
 }
 
 export function parseLocalIntent(question: string, now: Date = new Date()): LocalIntent | null {
+  const intent = parseQuestion(question, now);
+  if (!intent) return null;
+  const q = question.toLowerCase().replace(/\s+/g, ' ').trim();
+  // An answer for "this month" to a question about "the last 3 months" is
+  // wrong by a multiple and looks fine. If the answer depends on a period and
+  // the question names one we can't read, it's the laptop's.
+  if ('period' in intent && intent.period && hasUnreadTimePhrase(q, now)) return null;
+  return intent;
+}
+
+function parseQuestion(question: string, now: Date): LocalIntent | null {
   const q = question.toLowerCase().replace(/[’']/g, "'").replace(/\s+/g, ' ').trim();
   if (!q) return null;
   const period = resolvePeriod(q, now);
@@ -191,6 +285,8 @@ export function parseLocalIntent(question: string, now: Date = new Date()): Loca
       || /\b(what can (you|i) (do|ask)|how do (you|i) (work|use this)|what do you know)\b/.test(q)) {
     return { kind: 'help' };
   }
+  // ── 0-. exclusions: never answer about the thing left out ───
+  if (EXCLUDE.test(q) && !NON_RECURRING.test(q)) return null;
   // ── 0a. "how am I doing / what's new / summary" → briefing ──
   if (/^(how am i doing|how'?s it (going|looking)|how are things( looking)?|what'?s new|what'?s (up|going on)|anything new)[?!. ]*$/.test(q)
       || /\b(summary|summarize|rundown|overview|recap|briefing|catch me up|big picture)\b/.test(q)) {
@@ -207,6 +303,11 @@ export function parseLocalIntent(question: string, now: Date = new Date()): Loca
   // ── 0d. unusual / price changes (cached digest) ──────────────
   if (/\b(unusual|weird|strange|odd|suspicious|anomal\w*|out of the ordinary|red flags?|price (hike|increase)s?|went up|charging me more|(get|got|gotten|become) more expensive|gone up)\b/.test(q)
       && !/\bnet\s*worth\b/.test(q)) {
+    // "has my spending gone up" asks for a comparison, not for odd charges
+    if (/\b(gone up|went up)\b/.test(q) && /\b(spend|spending|expenses|budget)\b/.test(q)
+        && !/\b(unusual|weird|strange|odd|suspicious|price|charging)\b/.test(q)) {
+      return { kind: 'spend_compare' };
+    }
     return { kind: 'unusual' };
   }
   // ── 1. net worth ─────────────────────────────────────────────
@@ -214,6 +315,31 @@ export function parseLocalIntent(question: string, now: Date = new Date()): Loca
   // ── 1a. total debt ───────────────────────────────────────────
   if (/\b(total debt|how much (do i owe|debt)|my liabilities|owe in total|what do i owe)\b/.test(q) && !/\b(card|mortgage|loan|on the|on my)\b/.test(q)) {
     return { kind: 'debt_total' };
+  }
+  // ── 1b. the laptop's plans, from the last sync ───────────────
+  // Before payments and budget: "is my car paid off" isn't about a payment,
+  // nor is "am I on track to retire" about the budget. Advice stays null.
+  const advice = /\b(should|refinanc\w*|buy|sell|sold|what if|if i)\b/.test(q);
+  if (!advice && !/^(did|have) i\b/.test(q)
+      && /\b(pay\w*\b.{0,30}\boff|paid off|payoff|debt[- ]free|my loans)\b/.test(q) && !/\bcards?\b/.test(q)) {
+    const loan: LoanWord | null = /\b(heloc|home equity)\b/.test(q) ? 'heloc'
+      : /\b(mortgage|house|home)\b/.test(q) ? 'mortgage'
+        : /\b(car|auto|truck|vehicle)\b/.test(q) ? 'auto'
+          : /\bstudent\b/.test(q) ? 'student' : /\bpersonal\b/.test(q) ? 'personal' : null;
+    return { kind: 'loan_payoff', loan };
+  }
+  if (!advice && /\b(goals?|emergency fund)\b/.test(q) && !/\b(budget|spent|spend|spending)\b/.test(q)) {
+    return { kind: 'goals', emergency: /\bemergency\b/.test(q) };
+  }
+  // The saved plan only: another age needs the laptop.
+  if (!advice && /\bretire(ment)?\b/.test(q) && !/\d|\b(accounts?|balances?|contribut\w*|spent|spend|savings)\b/.test(q)) {
+    return { kind: 'retirement' };
+  }
+  // No daily or yearly change is kept here, so a question with a time isn't ours.
+  if (!advice && /\b(portfolio|investments|holdings|stocks)\b/.test(q) && !hasTimePhrase(q)
+      && /\b(how|what'?s|total|worth|value|up|down)\b/.test(q)
+      && !/\b(accounts?|dividends?|tax(es)?|spent|spend|best|worst|risk\w*|diversif\w*|allocat\w*)\b/.test(q)) {
+    return { kind: 'investments' };
   }
   // ── 2. payments made ("did I pay the mortgage") ──────────────
   if (/\b(did i pay|have i paid|was .* paid|is .* (payment )?(made|posted|paid|through)|did (the|my) .* (payment|autopay) (go|post|clear))\b/.test(q)) {
@@ -252,7 +378,7 @@ export function parseLocalIntent(question: string, now: Date = new Date()): Loca
     return { kind: 'cash_flow', period };
   }
   // ── 7. income ────────────────────────────────────────────────
-  if (/\b(income|earn|earned|make|made|paid me|deposits?|paycheck|get paid|got paid|take[- ]?home)\b/.test(q) && !/\b(spent|spend)\b/.test(q)) {
+  if (/\b(income|earn|earned|make|made|paid me|deposits?|paycheck|get paid|got paid|take[- ]?home)\b/.test(q) && !/\b(spent|spend|purchases?|transactions?|charges?|bought|buy)\b/.test(q)) {
     return { kind: 'income_total', period };
   }
   // ── 8. comparisons ───────────────────────────────────────────
@@ -274,7 +400,7 @@ export function parseLocalIntent(question: string, now: Date = new Date()): Loca
     return { kind: 'biggest_expenses', period, limit: n ? Math.min(parseInt(n[1], 10), 10) : /\btop\b/.test(q) ? 3 : 5, oneOff: NON_RECURRING.test(q) };
   }
   // ── 11. averages ─────────────────────────────────────────────
-  if (/\b(average|avg|typical|usually|typically|on average)\b/.test(q) || /\b(per|a|each|every) (week|month)\b/.test(q)) {
+  if (/\b(average|avg|typical|usually|typically|on average)\b/.test(q) || /\b(per|a|each|every) (week|month)\b(?! ago)/.test(q)) {
     const unit: 'purchase' | 'week' | 'month' = /\b(per|a|each|every) week\b|\bweekly\b/.test(q) ? 'week'
       : /\b(per|a|each|every) month\b|\bmonthly\b/.test(q) ? 'month' : 'purchase';
     const t = tail(q.replace(/\b(per|a|each|every) (week|month)\b|\b(weekly|monthly)\b/g, ''), 'on|for|at|from')
@@ -294,12 +420,19 @@ export function parseLocalIntent(question: string, now: Date = new Date()): Loca
     if (merchant) return { kind: 'spend_merchant', merchant, period, lastOnly: false, visits: true };
   }
   // ── 14. counts ───────────────────────────────────────────────
-  if (/\bhow many (transactions?|purchases?|charges?)\b/.test(q)) return { kind: 'spend_total', period };
+  if (/\bhow many (transactions?|purchases?|charges?)\b/.test(q)) {
+    const where = tail(q.replace(/\b(did|do|have) i (make|made)\b/g, ''), 'at|from');
+    if (where) return { kind: 'spend_merchant', merchant: where, period, lastOnly: false, visits: true };
+    return { kind: 'spend_total', period };
+  }
   // ── 15. spending: merchant / category / total ────────────────
   if (SPEND_VERB.test(q) || HOW_MUCH.test(q)) {
     const lastOnly = /\b(last time|most recent|latest|last visit|last trip)\b/.test(q);
     const atM = tail(q.replace(/\b(last time|most recently|recently|so far)\b/g, ''), 'at|from|with');
     if (atM) return { kind: 'spend_merchant', merchant: atM, period: lastOnly ? null : period, lastOnly, visits: false };
+    // A store was named but couldn't be read ("at Home", a name over 40
+    // letters): the grand total for the month is not an answer to that.
+    if (/\b(at|from)\s+(?!all\b)[a-z0-9]/.test(stripNoise(q))) return null;
     const onM = tail(q, 'on|for');
     if (onM) return { kind: 'spend_category', category: onM, period };
     if (/\b(eating out|dining out|restaurants?|takeout|groceries|gas|fuel|coffee|entertainment|utilities|shopping|travel)\b/.test(q)) {

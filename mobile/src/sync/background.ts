@@ -3,8 +3,8 @@
  * and the widget don't wait for the app to be opened.
  *
  * iOS decides when, from how the phone is used, and mostly overnight on a
- * charger; INTERVAL_MINUTES is only the least time between two runs. Away
- * from home the laptop can't be reached and the run ends quietly. The owner's
+ * charger; INTERVAL_MINUTES is only the least time between two runs. When the
+ * laptop can't be reached the run ends quietly. The owner's
  * switch for this is iOS Settings > Tusk Ledger > Background App Refresh.
  *
  * defineRefreshTask() must run while the bundle loads (index.ts): on a

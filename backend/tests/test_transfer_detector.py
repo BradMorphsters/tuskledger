@@ -113,3 +113,53 @@ def test_flagging_leaves_a_user_chosen_category_alone(db: Session, factory):
     db.refresh(t)
     assert t.is_transfer is True
     assert t.custom_category == "Loan Payments"
+
+
+# ── Linked loan accounts ─────────────────────────────────────────────
+
+
+def _run(db, *rows):
+    from app.services.transfer_detector import detect_transfers
+    detect_transfers(db)
+    for r in rows:
+        db.refresh(r)
+
+
+def test_payment_to_linked_mortgage_stays_spending(db: Session, factory):
+    """Only the loan's own copy of the payment is a transfer."""
+    day = datetime.date(2026, 3, 2)
+    checking = factory.account(name="Checking", type="depository")
+    loan = factory.account(name="Mortgage", type="loan", subtype="mortgage")
+    out = factory.transaction(account_id=checking.id, amount=1000.0, date=day,
+                              name="WITHDRAWAL WF HOME MTG AUTO PAY", category="Loan Payments")
+    inn = factory.transaction(account_id=loan.id, amount=-1000.0, date=day,
+                              name="PAYMENT", category="Loan Payments")
+    factory.commit()
+    _run(db, out, inn)
+    assert (out.is_transfer, inn.is_transfer) == (False, True)
+    _run(db, out, inn)  # and again on the next sync
+    assert (out.is_transfer, inn.is_transfer) == (False, True)
+    assert inn.is_refund is False
+
+
+def test_escrow_entry_on_loan_is_not_a_refund(db: Session, factory):
+    loan = factory.account(name="Mortgage", type="loan", subtype="mortgage")
+    tax = factory.transaction(account_id=loan.id, amount=-900.0, date=datetime.date(2026, 3, 9),
+                              name="PROPERTY TAX PMT", category="Government & Taxes")
+    factory.commit()
+    _run(db, tax)
+    assert tax.is_transfer is True
+    assert tax.is_refund is False
+
+
+def test_heloc_payment_still_pairs_as_transfer(db: Session, factory):
+    day = datetime.date(2026, 3, 2)
+    checking = factory.account(name="Checking", type="depository")
+    heloc = factory.account(name="HELOC", type="loan", subtype="home equity")
+    out = factory.transaction(account_id=checking.id, amount=300.0, date=day,
+                              name="Withdrawal", category="Transfer")
+    inn = factory.transaction(account_id=heloc.id, amount=-300.0, date=day,
+                              name="Payments", category="Income")
+    factory.commit()
+    _run(db, out, inn)
+    assert (out.is_transfer, inn.is_transfer) == (True, True)

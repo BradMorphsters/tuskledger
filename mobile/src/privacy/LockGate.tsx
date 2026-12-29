@@ -8,9 +8,9 @@
  * then `active`, and none of those may re-lock or re-prompt.
  */
 import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, AppState, Pressable, Text } from 'react-native';
+import { AccessibilityInfo, AppState, Pressable, StyleSheet, Text } from 'react-native';
 import { haptic } from '../haptics';
-import { layout, makeStyles, radius, space } from '../theme';
+import { brandColors, layout, radius, space } from '../theme';
 import { authenticate } from './auth';
 import BrandCover from './BrandCover';
 import {
@@ -42,7 +42,6 @@ export default function LockGate({ children }: { children: ReactNode }) {
 }
 
 function LockScreen() {
-  const styles = useStyles();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   // A ref, not state: AppState events and auth results can land between
@@ -111,15 +110,21 @@ function LockScreen() {
   );
 }
 
-const useStyles = makeStyles((t) => ({
-  message: { ...t.type.small, textAlign: 'center', marginBottom: space(4) },
+const styles = StyleSheet.create({
+  message: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: brandColors.soft,
+    textAlign: 'center',
+    marginBottom: space(4),
+  },
   button: {
     alignSelf: 'stretch',
     minHeight: layout.minTouch + 6,
     borderRadius: radius.md,
-    backgroundColor: t.colors.accent,
+    backgroundColor: brandColors.mint,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  buttonText: { fontSize: 16, fontWeight: '700', color: t.colors.onAccent },
-}));
+  buttonText: { fontSize: 16, fontWeight: '700', color: brandColors.onMint },
+});

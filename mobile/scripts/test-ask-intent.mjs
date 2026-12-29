@@ -127,6 +127,61 @@ kind('how am I doing', 'briefing');
 kind("what's new", 'briefing');
 kind('give me a rundown', 'briefing');
 
+// ── the laptop's plans, from the last sync ───────────────────────
+eq('car', kind('when will my car be paid off', 'loan_payoff').loan, 'auto');
+eq('mortgage', kind('when do I pay off the mortgage', 'loan_payoff').loan, 'mortgage');
+eq('all loans', kind('when will I be debt free', 'loan_payoff').loan, null);
+kind('how much is left on my loans', 'loan_payoff');
+kind('how are my goals doing', 'goals');
+eq('emergency fund', kind("how's my emergency fund", 'goals').emergency, true);
+kind('am I on track to retire', 'retirement');
+kind('how are my investments doing', 'investments');
+kind("what's my portfolio worth", 'investments');
+// ...and their neighbours stay where they were
+kind('did I pay off the card this month', 'payment_made');
+kind('did I pay the mortgage this month', 'payment_made');
+kind('when is my car payment due', 'upcoming_bills');
+kind('how much is in my retirement account', 'balance');
+kind('how much is in my investment account', 'balance');
+eq('advice on loans', parseLocalIntent('which loan should I pay off first', now), null);
+eq('another age', parseLocalIntent('can I retire at 55', now), null);
+eq('daily change', parseLocalIntent('are my stocks up today', now), null);
+
+// ── must refuse: a wrong answer here looks exactly like a right one ──
+// (mirrors backend/tests/test_ai_answers_responsive.py)
+for (const q of [
+  'how much did I spend besides groceries this month',
+  'how much did I spend other than gas',
+  'what did I spend apart from dining this month',
+  'how much did I spend not counting groceries',
+  'spending excluding shopping this month',
+  'how much did I spend this month excluding the mortgage',
+]) eq(`exclusion "${q}"`, parseLocalIntent(q, now), null);
+kind('largest non recurring charge last month', 'biggest_expenses');     // the one negation it does know
+for (const q of [
+  'how much did I spend on groceries this morning',
+  'what did I spend this semester',
+]) eq(`unread time "${q}"`, parseLocalIntent(q, now), null);
+for (const q of [
+  'how much did I spend at Home',
+  'how much did I spend at the store',
+]) eq(`unread store "${q}"`, parseLocalIntent(q, now), null);
+eq('A&W is a store', kind('how much did I spend at A&W', 'spend_merchant').merchant, 'a&w');
+eq('Total Wine is a store', kind('how much did I spend at Total Wine', 'spend_merchant').merchant, 'total wine');
+eq('purchases made at a store are not income', kind('how many purchases did I make at Costco this month', 'spend_merchant').merchant, 'costco');
+kind('has my spending gone up', 'spend_compare');
+kind('any price hikes', 'unusual');
+
+// ── time ranges the phone used to collapse to "this month" ────────
+eq('last 3 months', kind('how much did I spend on groceries in the last 3 months', 'spend_category').period, { label: 'the last 3 months', start: '2026-06-15', end: '2026-09-16' });
+eq('past year', kind('how much did I spend in the past year', 'spend_total').period, { label: 'the last 12 months', start: '2025-09-15', end: '2026-09-16' });
+eq('last quarter', kind('what did I spend last quarter', 'spend_total').period, { label: 'the last 90 days', start: '2026-06-17', end: '2026-09-16' });
+eq('past month', kind('how much did I spend over the past month', 'spend_total').period, { label: 'the last 30 days', start: '2026-08-17', end: '2026-09-16' });
+eq('last two weeks', kind('how much did I spend in the last two weeks', 'spend_total').period, { label: 'the last 2 weeks', start: '2026-09-01', end: '2026-09-16' });
+eq('a week ago', kind('how much did I spend a week ago', 'spend_total').period, { label: 'the week ending Sep 8', start: '2026-09-02', end: '2026-09-09' });
+eq('two months ago', kind('what did I spend two months ago', 'spend_total').period, { label: 'July', start: '2026-07-01', end: '2026-08-01' });
+eq('this month, stated', kind('how much did I spend this month', 'spend_total').period, { label: 'this month', start: '2026-09-01', end: '2026-10-01' });
+
 // ── unknown → null, never a confident wrong answer ────────────────
 eq('advice question', parseLocalIntent('should I refinance my mortgage rate', now), null);
 eq('empty', parseLocalIntent('   ', now), null);

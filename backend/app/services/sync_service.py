@@ -1091,7 +1091,9 @@ def take_net_worth_snapshot(db: Session):
             total_assets += acc.current_balance
         elif acc.type in ("credit", "loan"):
             # Positive is money owed. Below zero the loan or card was
-            # overpaid, which lowers what is owed.
+            # overpaid, which lowers what is owed (as the phone's netWorth()
+            # does). Days recorded before this keep the figures they had, so
+            # the chart can step once where an overpaid balance existed.
             total_liabilities += acc.current_balance
 
     for ma in manual_assets:

@@ -9,10 +9,12 @@
  *     Throws `AuthError` on 401 so the SyncManager knows to wipe and
  *     prompt re-pair.
  *
- * Timeouts: 8s for sync (large LAN response, but a non-responsive
- * server should give up quickly so we surface "offline" in the UI).
+ * Every authenticated call first finds out which address reaches the laptop
+ * (connect.ts), so an unreachable one shows as "offline" within seconds and
+ * the timeouts here only have to allow for a slow cellular connection.
  */
 import type { DocKey, DocsResponse } from '../docs/types';
+import { fetchWithTimeout, findLaptop, forgetRoute, rememberLaptop } from './connect';
 import { loadDemoMode, loadPairedHost, loadToken } from './storage';
 import type {
   AskFeedbackItemWire,
@@ -40,22 +42,6 @@ export class NetworkError extends Error {
   }
 }
 
-const DEFAULT_TIMEOUT_MS = 8000;
-
-async function fetchWithTimeout(
-  input: RequestInfo,
-  init: RequestInit & { timeoutMs?: number } = {},
-): Promise<Response> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...rest } = init;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    return await fetch(input, { ...rest, signal: ctrl.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function pairClaim(
   baseUrl: string,
   code: string,
@@ -71,7 +57,7 @@ export async function pairClaim(
     });
   } catch (e) {
     throw new NetworkError(
-      `Couldn't reach ${baseUrl}. Are you on the same Wi-Fi as the laptop?`,
+      `Couldn't reach ${baseUrl}. Is the laptop on, and on the same Wi-Fi or Tailscale?`,
     );
   }
   if (res.status === 404) {
@@ -109,13 +95,16 @@ async function authedFetch(
   if (demoMode) {
     headers.Cookie = 'fintrack_mode=demo';
   }
+  const baseUrl = await findLaptop(host);
+  if (!baseUrl) throw new NetworkError("Can't reach the laptop right now.");
   let res: Response;
   try {
-    res = await fetchWithTimeout(`${host.baseUrl}${path}`, {
+    res = await fetchWithTimeout(`${baseUrl}${path}`, {
       ...init,
       headers,
     });
   } catch (e) {
+    forgetRoute();
     throw new NetworkError("Can't reach the laptop right now.");
   }
   if (res.status === 401) {
@@ -125,9 +114,11 @@ async function authedFetch(
 }
 
 export async function fetchManifest(): Promise<ManifestResponse> {
-  const res = await authedFetch('/api/mobile/manifest', { timeoutMs: 4000 });
+  const res = await authedFetch('/api/mobile/manifest', { timeoutMs: 8000 });
   if (!res.ok) throw new Error(`Manifest failed (${res.status}).`);
-  return (await res.json()) as ManifestResponse;
+  const manifest = (await res.json()) as ManifestResponse;
+  await rememberLaptop(manifest);
+  return manifest;
 }
 
 export async function fetchSync(opts: {
@@ -149,7 +140,7 @@ export async function fetchSync(opts: {
  * than a failed sync.
  */
 export async function fetchInsights(): Promise<InsightsResponse | null> {
-  const res = await authedFetch('/api/mobile/insights', { timeoutMs: 10000 });
+  const res = await authedFetch('/api/mobile/insights', { timeoutMs: 20000 });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Insights failed (${res.status}).`);
   return (await res.json()) as InsightsResponse;
@@ -201,7 +192,7 @@ export async function sendAskFeedback(items: AskFeedbackItemWire[]): Promise<Ask
 
 /** Can the laptop turn speech into text? False on an older backend. */
 export async function fetchVoiceStatus(): Promise<boolean> {
-  const res = await authedFetch('/api/mobile/voice/status', { timeoutMs: 4000 });
+  const res = await authedFetch('/api/mobile/voice/status', { timeoutMs: 8000 });
   return res.ok && (await res.json()).can_transcribe === true;
 }
 

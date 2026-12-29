@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
+from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
 from app.models import ManualAsset, NetWorthSnapshot
 from app.services import chat_prompts
@@ -29,6 +32,29 @@ def test_snapshot_signs(db, factory, kind, balance, owed, net):
     take_net_worth_snapshot(db)
     (snap,) = db.query(NetWorthSnapshot).all()
     assert (snap.total_assets, snap.total_liabilities, snap.net_worth) == (1000.0, owed, net)
+
+
+PHONE_QUERIES = Path(__file__).resolve().parents[2] / "mobile" / "src" / "db" / "queries.ts"
+
+
+@pytest.mark.skipif(not PHONE_QUERIES.exists(), reason="phone app not checked out")
+def test_the_phone_agrees_to_the_cent(db, factory):
+    """Runs the phone's own netWorth() SQL on the same rows."""
+    for kind, balance in (("depository", 1000.10), ("investment", 250.05), ("loan", 300.33),
+                          ("loan", -50.02), ("credit", -20.01), ("credit", 75.40)):
+        factory.account(name=kind, type=kind, subtype=kind, current_balance=balance)
+    for side, value in (("asset", 5000.0), ("liability", 400.25), ("liability", -10.5)):
+        db.add(ManualAsset(name=side, side=side, type="other", current_value=value, value_as_of=TODAY))
+    db.commit()
+    take_net_worth_snapshot(db)
+    (snap,) = db.query(NetWorthSnapshot).all()
+
+    body = PHONE_QUERIES.read_text(encoding="utf-8").split("export async function netWorth()")[1].split("\n}\n")[0]
+    sums = [db.execute(text(sql)).one() for sql in re.findall(r"`(SELECT.*?)`", body, re.S)]
+    assert len(sums) == 2
+    assets, owed = (sum(row[i] for row in sums) for i in (0, 1))
+    assert (snap.total_assets, snap.total_liabilities, snap.net_worth) == pytest.approx((assets, owed, assets - owed))
+    assert round(snap.net_worth, 2) == 5554.70
 
 
 def _history(db, factory):

@@ -10,6 +10,7 @@
  * uncategorized") are shown as a nudge to open the laptop, not as buttons.
  */
 import { StyleSheet, Text, View } from 'react-native';
+import { digestIsCurrent } from '../insights/fresh';
 import { useMask } from '../privacy';
 import type { WeeklyDigestWire } from '../sync/types';
 import {
@@ -28,6 +29,8 @@ import SectionHeader from './SectionHeader';
 
 interface Props {
   digest: WeeklyDigestWire;
+  /** Local 'YYYY-MM-DD'. */
+  today: string;
 }
 
 function pctLabel(pct: number | null): string {
@@ -36,7 +39,9 @@ function pctLabel(pct: number | null): string {
   return ` (${sign}${Math.round(pct)}%)`;
 }
 
-export default function WeeklyDigestCard({ digest }: Props) {
+export default function WeeklyDigestCard({ digest, today }: Props) {
+  const current = digestIsCurrent(digest, today);
+  const before = current ? 'last week' : 'the week before';
   const { colors, type } = useTheme();
   const styles = useStyles();
   const { say } = useMask();
@@ -50,7 +55,7 @@ export default function WeeklyDigestCard({ digest }: Props) {
 
   // One sentence per item, so the card reads as a single element.
   const spoken = [
-    `This week: spent ${say(formatCurrency(h.spend))}, ${say(`${formatCurrency(Math.abs(h.spend_delta.amount))} ${spendUp ? 'more' : 'less'}`)} than last week`,
+    `${current ? 'This week' : 'Week in review'}: spent ${say(formatCurrency(h.spend))}, ${say(`${formatCurrency(Math.abs(h.spend_delta.amount))} ${spendUp ? 'more' : 'less'}`)} than ${before}`,
     `Income ${say(formatCurrency(h.income))}`,
     ...n.large_transactions.slice(0, 3).map((t) => `Unusually large: ${t.merchant}, ${say(formatCurrency(t.amount))}`),
     ...n.price_hikes.slice(0, 3).map((p) => `Possible price hike: ${p.merchant}, ${say(formatCurrency(p.latest_amount))}`),
@@ -69,7 +74,7 @@ export default function WeeklyDigestCard({ digest }: Props) {
   return (
     <>
       <SectionHeader
-        label="This week"
+        label={current ? 'This week' : 'Week in review'}
         right={
           <Text style={type.small}>
             {formatDate(digest.week_start)} – {formatDate(digest.week_end)}
@@ -84,7 +89,7 @@ export default function WeeklyDigestCard({ digest }: Props) {
             <Text style={type.caption}>Spent</Text>
             <MoneyText value={h.spend} size="title" style={{ marginTop: space(1) }} />
             <MaskedText style={[type.small, { marginTop: space(0.5), color: spendUp ? colors.expense : colors.income }]}>
-              {formatDelta(h.spend_delta.amount)}{pctLabel(h.spend_delta.pct)} vs last week
+              {formatDelta(h.spend_delta.amount)}{pctLabel(h.spend_delta.pct)} vs {before}
             </MaskedText>
           </View>
           <View style={[styles.col, { alignItems: 'flex-end' }]}>

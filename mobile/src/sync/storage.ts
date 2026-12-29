@@ -47,6 +47,11 @@ export async function saveCursor(cursor: string): Promise<void> {
   await setItem(KEY_CURSOR, cursor);
 }
 
+/** The next sync then fetches everything. */
+export async function clearCursor(): Promise<void> {
+  await deleteItem(KEY_CURSOR);
+}
+
 export async function loadCursor(): Promise<string | null> {
   return getItem(KEY_CURSOR);
 }

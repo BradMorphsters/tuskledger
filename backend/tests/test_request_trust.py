@@ -16,6 +16,7 @@ from app.main import app
 from app.routers import agent_trading
 
 LAN = {"base_url": "http://192.168.1.10:8000", "client": ("192.168.1.66", 5000)}
+TAILSCALE = {"base_url": "http://100.101.102.103:8000", "client": ("100.101.102.104", 5000)}
 APPROVE = "/api/agent-trading/proposals/nope/approve"
 
 
@@ -52,9 +53,10 @@ def test_laptop_ui_can_write(make, origin):
 # ── Other devices ──────────────────────────────────────────────────────
 @pytest.mark.parametrize("cookies", [{}, {"fintrack_mode": "demo"}])
 @pytest.mark.parametrize("bypass", [True, False])
-def test_lan_device_needs_a_login(make, monkeypatch, bypass, cookies):
+@pytest.mark.parametrize("device", [LAN, TAILSCALE])
+def test_other_device_needs_a_login(make, monkeypatch, bypass, cookies, device):
     monkeypatch.setattr(settings, "DEV_BYPASS_AUTH", bypass)
-    c = make(**LAN, cookies=cookies)
+    c = make(**device, cookies=cookies)
     assert c.get("/api/accounts/").status_code == 401
     assert c.post(APPROVE).status_code == 401
     assert c.post("/api/mobile/pair/start").status_code == 401

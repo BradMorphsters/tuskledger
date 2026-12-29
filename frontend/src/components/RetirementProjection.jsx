@@ -3,6 +3,7 @@ import { Target, AlertCircle, Loader2, Printer } from 'lucide-react'
 import { getRetirementProjection } from '../api/client'
 import { ScenariosToolbar } from './RetirementScenarios'
 import { usePlanInputs } from '../hooks/usePlanInputs'
+import PlanInputsNotice from './PlanInputsNotice'
 import {
   loadForm, storeForm, formToServer, formFromServer, isDefaultForm, INPUT_STYLE,
 } from './retirement/shared'
@@ -49,7 +50,7 @@ import { Results } from './retirement/ResultsPanel'
 export default function RetirementProjection() {
   // setForm writes to localStorage right away, so a reload never loses an
   // edit, and to the server after a short pause.
-  const [form, setForm] = usePlanInputs('retirement', {
+  const [form, setForm, saveState] = usePlanInputs('retirement', {
     initial: loadForm,
     persist: storeForm,
     toServer: formToServer,
@@ -174,6 +175,8 @@ export default function RetirementProjection() {
             : (data.on_track ? 100 : null),
         } : null}
       />
+
+      <PlanInputsNotice state={saveState} />
 
       {/* ─────────── BASICS ─────────── */}
       <BasicsSection

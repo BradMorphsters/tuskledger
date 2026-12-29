@@ -17,6 +17,12 @@ Two strategies combined:
    ``merchant_normalizer.classify()``; anything labeled cc_payment /
    loan_payment / internal_transfer gets flagged.
 
+A linked loan account is the exception to pair matching: it posts its own
+copy of each payment. Only that copy is flagged; the payment leaving
+checking stays spending, the same as for a loan that isn't linked. Other
+inflows on a loan account (escrow entries, for example) aren't money
+received, so they are flagged too. See ``_mark_loan_account_inflows``.
+
 Idempotent: already-flagged transactions are skipped, and the detector
 can be rerun safely.
 """
@@ -28,7 +34,7 @@ from typing import Iterable
 
 from sqlalchemy.orm import Session
 
-from app.models import Transaction, TransferRule
+from app.models import Account, Transaction, TransferRule
 from app.services.merchant_normalizer import classify
 from app.utils import utcnow
 
@@ -65,6 +71,21 @@ _TRANSFER_KINDS = {"cc_payment", "internal_transfer", "brokerage_transfer"}
 # account-to-account deposit keeps sitting in the Income category list
 # (and its drill-down) even though every total already excludes it.
 _INCOME_LIKE_CATEGORIES = {"Income"}
+
+
+# Paying down a revolving line moves money between your own accounts (the
+# spending was counted when the line was drawn), so it still pairs as a
+# transfer. Every other loan type is an installment payment: spending.
+_REVOLVING_LOAN_SUBTYPES = {"home equity", "line of credit"}
+
+
+def _loan_accounts(db: Session) -> dict[int, bool]:
+    """{loan account id: True when its payments count as spending}."""
+    rows = db.query(Account.id, Account.subtype).filter(Account.type == "loan").all()
+    return {
+        acct_id: (subtype or "").lower() not in _REVOLVING_LOAN_SUBTYPES
+        for acct_id, subtype in rows
+    }
 
 
 def _flag(t: Transaction) -> None:
@@ -108,6 +129,8 @@ def detect_transfers(db: Session, *, reset: bool = False) -> dict:
         db.commit()
 
     pair_count = _mark_paired_transfers(db)
+    # After pairing, so a HELOC payment can still find its other side.
+    loan_count = _mark_loan_account_inflows(db)
     pattern_count = _mark_pattern_transfers(db)
     db.commit()
     # Transfer status feeds the refund flag (a transfer is never a refund),
@@ -118,11 +141,12 @@ def detect_transfers(db: Session, *, reset: bool = False) -> dict:
         db.query(Transaction).filter(Transaction.is_transfer.is_(True)).count()
     )
     log.info(
-        "transfer detector: paired=%d, pattern=%d, total_flagged=%d",
-        pair_count, pattern_count, total,
+        "transfer detector: paired=%d, loan_side=%d, pattern=%d, total_flagged=%d",
+        pair_count, loan_count, pattern_count, total,
     )
     return {
         "paired_marked": pair_count,
+        "loan_side_marked": loan_count,
         "pattern_marked": pattern_count,
         "total_flagged": total,
         "reset": reset,
@@ -154,8 +178,9 @@ def _mark_paired_transfers(db: Session) -> int:
         key = (cents, t.account_id, is_outflow)
         by_signature.setdefault(key, []).append(t)
 
+    loan_accounts = _loan_accounts(db)
     matched_ids: set[int] = set()
-    pairs_found = 0
+    flagged = 0
 
     for t in unflagged:
         if t.id in matched_ids:
@@ -191,13 +216,41 @@ def _mark_paired_transfers(db: Session) -> int:
         candidates.sort(key=lambda c: (abs((c.date - t.date).days), c.id))
         partner = candidates[0]
 
-        _flag(t)
-        _flag(partner)
+        outflow, inflow = (t, partner) if is_outflow else (partner, t)
+        _flag(inflow)
+        flagged += 1
+        # A payment to a linked mortgage/auto/student loan stays spending.
+        if not loan_accounts.get(inflow.account_id, False):
+            _flag(outflow)
+            flagged += 1
         matched_ids.add(t.id)
         matched_ids.add(partner.id)
-        pairs_found += 1
 
-    return pairs_found * 2  # count each side separately for the report
+    return flagged  # each side counted separately for the report
+
+
+def _mark_loan_account_inflows(db: Session) -> int:
+    """Flag every remaining inflow on a loan account.
+
+    Money "in" on a loan is the lender's bookkeeping: the other side of a
+    payment, or an escrow disbursement such as "PROPERTY TAX PMT". Left alone,
+    it counts as income, or as a refund that lowers spending.
+    """
+    loan_ids = list(_loan_accounts(db))
+    if not loan_ids:
+        return 0
+    rows = (
+        db.query(Transaction)
+        .filter(
+            Transaction.account_id.in_(loan_ids),
+            Transaction.amount < 0,
+            Transaction.is_transfer.is_(False),
+        )
+        .all()
+    )
+    for t in rows:
+        _flag(t)
+    return len(rows)
 
 
 def _mark_pattern_transfers(db: Session) -> int:

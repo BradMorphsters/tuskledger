@@ -91,6 +91,25 @@ TAX_ADVANTAGED_SUBTYPES = frozenset({
 })
 
 
+# The retirement projection's bucket for subtypes that also say WHICH kind of
+# account it is. Left out, so they stay taxable there: "retirement" and
+# "pension" (which kind?), and 529s and the like (not retirement money).
+_BUCKET_BY_SUBTYPE = {
+    **dict.fromkeys((
+        "401a", "401k", "403b", "457", "457b", "ira", "keogh", "profit sharing plan",
+        "sarsep", "sep ira", "simple ira", "thrift savings plan",
+    ), "tax_deferred"),
+    **dict.fromkeys(("roth", "roth 401k", "roth ira"), "roth"),
+    "hsa": "hsa",
+}
+
+
+def retirement_bucket(tax_bucket: Optional[str], subtype: Optional[str] = None) -> str:
+    """The account's bucket in the retirement projection: the owner's own
+    choice, else what the subtype states outright, else "taxable"."""
+    return tax_bucket or _BUCKET_BY_SUBTYPE.get((subtype or "").strip().lower(), "taxable")
+
+
 def is_tax_advantaged(tax_bucket: Optional[str], subtype: Optional[str] = None) -> bool:
     """Do sales in this account go untaxed (401(k), IRA, HSA, ...)?
 
@@ -121,6 +140,9 @@ class Lot:
     # share (Treas. Reg. §1.1091-1(c)); without this a single small buy
     # could wash any number of losses.
     replacement_shares_used: float = 0.0
+    # The `Match.wash_sale_replacements` records this lot absorbed, so their
+    # "locked" amounts can shrink as the lot is sold.
+    wash_parts: list = field(default_factory=list)
 
 
 def _lot_replacement_capacity(lot: "Lot") -> float:
@@ -144,12 +166,15 @@ def _apply_wash(match: "Match", lot: "Lot", lot_txn_id: Optional[str], lot_accou
     disallowed = round(-match.gain_loss * take / match.quantity, 2)
     match.wash_sale_washed_quantity += take
     match.wash_sale_disallowed = round(match.wash_sale_disallowed + disallowed, 2)
-    match.wash_sale_replacements.append({
+    part = {
         "txn_id": lot_txn_id,
         "account_id": lot_account_id,
         "quantity": round(take, 6),
         "disallowed": disallowed,
-    })
+        "locked": disallowed,
+    }
+    match.wash_sale_replacements.append(part)
+    lot.wash_parts.append(part)
     if match.wash_sale_replacement_txn_id is None:
         match.wash_sale_replacement_txn_id = lot_txn_id
     if match.account_id != lot_account_id and match.wash_sale_replacement_account_id is None:
@@ -159,27 +184,18 @@ def _apply_wash(match: "Match", lot: "Lot", lot_txn_id: Optional[str], lot_accou
     return take
 
 
-def split_wash_locked_captured(matches: list, open_lot_txn_ids) -> tuple[float, float]:
-    """Split disallowed losses into LOCKED (the replacement shares are still
-    held, so the deduction is still deferred) and CAPTURED (the replacement
-    shares were sold, so the loss has flowed into that later sale's basis).
+def _drain_wash(lot: "Lot", taken: float, tax_advantaged_account_ids: frozenset) -> None:
+    """After `taken` shares left `lot`, release their share of the wash-sale
+    amounts it carries, so the per-share adjustment stays constant.
 
-    Uses each match's per-replacement record, so a loss washed by several
-    buys is split across them correctly.
+    A loss washed by a purchase in an IRA, 401(k) or HSA stays locked: selling
+    those shares isn't taxed, so the loss never comes back (Rev. Rul. 2008-5).
     """
-    locked = captured = 0.0
-    for m in matches:
-        if m.wash_sale_disallowed <= 0:
-            continue
-        parts = getattr(m, "wash_sale_replacements", None) or [
-            {"txn_id": getattr(m, "wash_sale_replacement_txn_id", None), "disallowed": m.wash_sale_disallowed}
-        ]
-        for part in parts:
-            if part.get("txn_id") in open_lot_txn_ids:
-                locked += part["disallowed"]
-            else:
-                captured += part["disallowed"]
-    return locked, captured
+    kept = lot.quantity / (taken + lot.quantity) if lot.quantity > 1e-9 else 0.0
+    lot.disallowed_basis_added *= kept
+    if lot.account_id not in tax_advantaged_account_ids:
+        for part in lot.wash_parts:
+            part["locked"] *= kept
 
 
 @dataclass
@@ -219,10 +235,13 @@ class Match:
     # rest of the loss stays deductible. Equals `quantity` for a full wash.
     wash_sale_washed_quantity: float = 0.0
     # Every replacement buy that absorbed part of this loss:
-    # {"txn_id", "account_id", "quantity", "disallowed"}. A loss can be
+    # {"txn_id", "account_id", "quantity", "disallowed", "locked"}. A loss can be
     # washed by several buys; `wash_sale_replacement_txn_id` keeps the
     # first one for display.
     wash_sale_replacements: list = field(default_factory=list)
+    # The part of `wash_sale_disallowed` whose replacement shares are still
+    # held. The rest went into the cost of replacement shares since sold.
+    wash_sale_locked: float = 0.0
 
 
 @dataclass
@@ -477,13 +496,7 @@ def compute_realized_pnl(
                 matches.append(m)
                 new_matches.append(m)
                 lot.quantity -= take
-                # Drain disallowance proportionally so the per-share
-                # adjustment stays constant as shares come out.
-                if lot.disallowed_basis_added and lot.quantity > 0:
-                    consumed_pct = take / (take + lot.quantity)
-                    lot.disallowed_basis_added *= (1 - consumed_pct)
-                elif lot.quantity <= 0:
-                    lot.disallowed_basis_added = 0.0
+                _drain_wash(lot, take, tax_advantaged_account_ids)
                 if lot.quantity <= 1e-9:
                     lots.popleft()
                 remaining -= take
@@ -501,6 +514,7 @@ def compute_realized_pnl(
                     symbol_label=_label(sec_id),
                     open_lots_by_group=open_lots_by_group,
                     matches=matches,
+                    tax_advantaged_account_ids=tax_advantaged_account_ids,
                 )
                 # Pulled matches are appended to `matches` (and we want
                 # them in `new_matches` too for backward-wash scanning).
@@ -627,6 +641,11 @@ def compute_realized_pnl(
             is_long_term=days_until_lt == 0,
         ))
 
+    for m in matches:
+        for part in m.wash_sale_replacements:
+            part["locked"] = round(part["locked"], 2)
+        m.wash_sale_locked = round(sum(p["locked"] for p in m.wash_sale_replacements), 2)
+
     # ── Aggregate summary ──
     st_gain = sum(m.gain_loss for m in matches if m.term == "ST" and m.gain_loss > 0)
     st_loss = sum(
@@ -640,26 +659,12 @@ def compute_realized_pnl(
     )
     wash_disallowed = sum(m.wash_sale_disallowed for m in matches)
 
-    # Split the wash-disallowed total into "locked" vs "captured":
-    #   LOCKED   = the replacement lot is still OPEN (deduction truly
-    #              deferred — basis adjustment sits on a position that
-    #              hasn't been sold yet, so the loss can't be realized
-    #              until you sell that lot in a future transaction).
-    #   CAPTURED = the replacement lot has been fully consumed by some
-    #              later sell. The disallowed amount has been (or will
-    #              be, on the next match recompute) re-incorporated into
-    #              that downstream sell's basis. Counting these as
-    #              "still locked" overstates the picture — the loss is
-    #              effectively still in the system, just attributed to a
-    #              different match line.
-    # The headline tile becomes honest: a fully-closed-out chain reads
-    # locked=$0, even though the gross disallowance event sum is large.
-    open_lot_txn_ids: set[Optional[str]] = set()
-    for lots in open_lots_by_group.values():
-        for lot in lots:
-            if lot.plaid_txn_id and lot.quantity > 1e-9:
-                open_lot_txn_ids.add(lot.plaid_txn_id)
-    wash_locked, wash_captured = split_wash_locked_captured(matches, open_lot_txn_ids)
+    # LOCKED = the replacement shares are still held, so the deduction is still
+    # deferred. CAPTURED = they were sold, so the loss flowed into that sale's
+    # basis. A fully-closed-out chain reads locked=$0, even though the gross
+    # disallowance event sum is large.
+    wash_locked = sum(m.wash_sale_locked for m in matches)
+    wash_captured = wash_disallowed - wash_locked
 
     return {
         "matches": matches,
@@ -680,13 +685,6 @@ def compute_realized_pnl(
             "match_count": len(matches),
             "open_position_count": len(open_positions),
         },
-        # Set of buy-lot txn ids that are still open (not fully consumed).
-        # Exposed so a caller that re-aggregates a FILTERED subset of the
-        # matches (e.g. the router restricting Form 8949 rows to one tax
-        # year) can recompute the locked-vs-captured wash split honestly
-        # against the SAME year's disallowance total rather than carrying
-        # the taxpayer-wide figure. See _summary_from_matches.
-        "open_lot_txn_ids": open_lot_txn_ids,
         # Sells whose shares had no matched buy lot (see above). Empty in
         # the normal case; non-empty means the import is missing buys and
         # those proceeds were reported at zero basis (fully taxable).
@@ -704,6 +702,7 @@ def _consume_from_other_accounts(
     symbol_label: str,
     open_lots_by_group: dict,
     matches: list,
+    tax_advantaged_account_ids: frozenset = frozenset(),
 ) -> float:
     """Pull shares from OTHER accounts' open lots to satisfy a sell
     that overran the local account's inventory. Used to reconcile
@@ -767,11 +766,7 @@ def _consume_from_other_accounts(
             lot.quantity -= take
             consumed += take
             sell_qty_remaining -= take
-            if lot.disallowed_basis_added and lot.quantity > 0:
-                share_consumed_pct = take / (take + lot.quantity)
-                lot.disallowed_basis_added *= (1 - share_consumed_pct)
-            elif lot.quantity <= 0:
-                lot.disallowed_basis_added = 0.0
+            _drain_wash(lot, take, tax_advantaged_account_ids)
             if lot.quantity <= 1e-9:
                 lots.popleft()
         if sell_qty_remaining <= 1e-9:
@@ -898,7 +893,44 @@ def lt_savings_per_position(
     return sorted(out, key=lambda r: -r["savings_from_holding"])
 
 
+def summary_from_matches(matches: list, open_count: int) -> dict:
+    """Re-aggregate the summary numbers from a (possibly filtered)
+    list of matches. Mirrors the logic at the bottom of
+    compute_realized_pnl so the per-account view stays internally
+    consistent.
+    """
+    st_gain = sum(m.gain_loss for m in matches if m.term == "ST" and m.gain_loss > 0)
+    st_loss = sum(
+        m.gain_loss + m.wash_sale_disallowed
+        for m in matches if m.term == "ST" and m.gain_loss < 0
+    )
+    lt_gain = sum(m.gain_loss for m in matches if m.term == "LT" and m.gain_loss > 0)
+    lt_loss = sum(
+        m.gain_loss + m.wash_sale_disallowed
+        for m in matches if m.term == "LT" and m.gain_loss < 0
+    )
+    wash = sum(m.wash_sale_disallowed for m in matches)
+    wash_locked = sum(m.wash_sale_locked for m in matches)
+    wash_captured = wash - wash_locked
+    return {
+        "st_gain": round(st_gain, 2),
+        "st_loss": round(st_loss, 2),
+        "st_net": round(st_gain + st_loss, 2),
+        "lt_gain": round(lt_gain, 2),
+        "lt_loss": round(lt_loss, 2),
+        "lt_net": round(lt_gain + lt_loss, 2),
+        "wash_sale_disallowed": round(wash, 2),
+        "wash_sale_disallowed_locked": round(wash_locked, 2),
+        "wash_sale_disallowed_captured": round(wash_captured, 2),
+        "net_realized": round(st_gain + st_loss + lt_gain + lt_loss, 2),
+        "match_count": len(matches),
+        "open_position_count": open_count,
+    }
+
+
 # ─── Pre-flight sell simulation ─────────────────────────────────────
+
+HYPOTHETICAL_TXN_ID = "__HYPOTHETICAL__"
 
 
 def simulate_hypothetical_sell(
@@ -912,12 +944,21 @@ def simulate_hypothetical_sell(
     state_rate: float = 0.0425,
     wash_sale_scope: str = WASH_SCOPE_ALL_ACCOUNTS,
     account_id: Optional[int] = None,
+    tax_advantaged_account_ids: frozenset = frozenset(),
+    report_account_id: Optional[int] = None,
+    tax_year: Optional[int] = None,
 ) -> dict:
     """Run the realized-P&L calculator twice — once with the existing
     transaction history, once with a hypothetical sell appended — and
     diff the results. Lets the UI show "if you sell 10 shares of AAPL
     today, here's the tax impact + wash sale risk before you place the
     trade in your broker."
+
+    `account_id` is where the shares are sold from. The summaries and the tax
+    cover what the Trading Tax page covers: sales in `tax_year` (None = all
+    years), outside `tax_advantaged_account_ids`, and only in
+    `report_account_id` when given. Pass every account's transactions, so a
+    replacement buy in any of them still washes the sale.
 
     Returns:
       {
@@ -957,11 +998,24 @@ def simulate_hypothetical_sell(
                 if earliest_buy_for_symbol is None or t["date"] < earliest_buy_for_symbol:
                     earliest_buy_for_symbol = t["date"]
 
+    def in_view(aid) -> bool:
+        return aid not in tax_advantaged_account_ids and report_account_id in (None, aid)
+
+    def summarize(pnl: dict) -> dict:
+        return summary_from_matches(
+            [m for m in pnl["matches"]
+             if m.sell_txn_id == HYPOTHETICAL_TXN_ID
+             or (in_view(m.account_id) and tax_year in (None, m.sell_date.year))],
+            open_count=sum(in_view(p.account_id) for p in pnl["open_positions"]),
+        )
+
     baseline = compute_realized_pnl(
         transactions, as_of=sell_date, wash_sale_scope=wash_sale_scope,
+        tax_advantaged_account_ids=tax_advantaged_account_ids,
     )
+    baseline_summary = summarize(baseline)
     baseline_tax = estimate_tax_owed(
-        baseline["summary"],
+        baseline_summary,
         ordinary_marginal_rate=ordinary_marginal_rate,
         ltcg_rate=ltcg_rate,
         state_rate=state_rate,
@@ -975,16 +1029,18 @@ def simulate_hypothetical_sell(
         "fees": 0.0,
         "plaid_security_id": plaid_security_id,
         "symbol": symbol,
-        "plaid_investment_transaction_id": "__HYPOTHETICAL__",
+        "plaid_investment_transaction_id": HYPOTHETICAL_TXN_ID,
         "account_id": account_id,
     }
     with_hypo = compute_realized_pnl(
         transactions + [hypothetical_txn],
         as_of=sell_date,
         wash_sale_scope=wash_sale_scope,
+        tax_advantaged_account_ids=tax_advantaged_account_ids,
     )
+    with_hypo_summary = summarize(with_hypo)
     with_hypo_tax = estimate_tax_owed(
-        with_hypo["summary"],
+        with_hypo_summary,
         ordinary_marginal_rate=ordinary_marginal_rate,
         ltcg_rate=ltcg_rate,
         state_rate=state_rate,
@@ -993,7 +1049,7 @@ def simulate_hypothetical_sell(
     # Isolate the matches that came from the hypothetical sell.
     hypo_matches = [
         m for m in with_hypo["matches"]
-        if m.sell_txn_id == "__HYPOTHETICAL__"
+        if m.sell_txn_id == HYPOTHETICAL_TXN_ID
     ]
     wash_sale_added = sum(m.wash_sale_disallowed for m in hypo_matches)
     st_added = sum(
@@ -1048,11 +1104,11 @@ def simulate_hypothetical_sell(
         "price": float(price),
         "sell_date": sell_date.isoformat(),
         "baseline": {
-            "summary": baseline["summary"],
+            "summary": baseline_summary,
             "tax": baseline_tax,
         },
         "with_hypothetical": {
-            "summary": with_hypo["summary"],
+            "summary": with_hypo_summary,
             "tax": with_hypo_tax,
         },
         "delta": {
@@ -1141,6 +1197,11 @@ def aggregate_by_symbol(matches: list) -> list[dict]:
     ST / LT realized split, and wash-sale disallowed total. Sorted by
     absolute realized $ desc so the user's eye lands on the biggest
     movers (winners or losers).
+
+    The realized figures add disallowed losses back, like the summary's
+    net_realized, so the rows add up to it. A disallowed loss is already in
+    the replacement shares' basis: left in here too, it would be counted
+    again when those shares are sold.
     """
     bucket: dict[str, dict] = {}
     for m in matches:
@@ -1154,16 +1215,19 @@ def aggregate_by_symbol(matches: list) -> list[dict]:
                 "st_realized": 0.0,
                 "lt_realized": 0.0,
                 "wash_disallowed": 0.0,
+                "wash_locked": 0.0,
             }
         b = bucket[sym]
         b["trade_count"] += 1
         b["shares_total"] += m.quantity
-        b["realized"] += m.gain_loss
+        counted = m.gain_loss + m.wash_sale_disallowed
+        b["realized"] += counted
         b["wash_disallowed"] += m.wash_sale_disallowed
+        b["wash_locked"] += m.wash_sale_locked
         if m.term == "ST":
-            b["st_realized"] += m.gain_loss
+            b["st_realized"] += counted
         else:
-            b["lt_realized"] += m.gain_loss
+            b["lt_realized"] += counted
     out = []
     for b in bucket.values():
         out.append({
@@ -1173,6 +1237,7 @@ def aggregate_by_symbol(matches: list) -> list[dict]:
             "st_realized": round(b["st_realized"], 2),
             "lt_realized": round(b["lt_realized"], 2),
             "wash_disallowed": round(b["wash_disallowed"], 2),
+            "wash_locked": round(b["wash_locked"], 2),
         })
     out.sort(key=lambda r: -abs(r["realized"]))
     return out

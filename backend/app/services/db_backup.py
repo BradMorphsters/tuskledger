@@ -10,8 +10,9 @@ Strategy:
   - Use SQLite's online backup API rather than a raw file copy so we don't
     capture a half-written page mid-WAL-checkpoint.
   - Keep the most recent N daily files; prune older ones.
-  - The planning pages' saved answers (plan_inputs, a small JSON file kept
-    outside the database) are copied beside it, same date, same retention.
+  - The planning pages' saved answers and the pay-schedule corrections (small
+    JSON files kept outside the database, one per database) are copied beside
+    it, same date, same retention.
   - Idempotent within a day — if today's backup already exists, skip.
   - All failures swallowed and logged. The app must boot even if disk is
     full or the backups dir is read-only — backups should never block sync.
@@ -115,14 +116,11 @@ def _online_backup(src: Path, dst: Path) -> None:
         src_conn.close()
 
 
-def _backup_plan_inputs(db_path: Path) -> None:
-    """Copy the saved planning answers to `<dbstem>-YYYY-MM-DD.plan-inputs.json`."""
-    from app.services.plan_inputs import file_for
-
-    src = file_for(db_path)
+def _backup_side_file(db_path: Path, src: Path, suffix: str) -> None:
+    """Copy one of this database's JSON files to `<dbstem>-YYYY-MM-DD<suffix>`."""
     if not src.exists():
         return
-    dst = _today_backup_path(db_path).with_suffix(".plan-inputs.json")
+    dst = _today_backup_path(db_path).with_suffix(suffix)
     if dst.exists():
         return
     tmp = dst.with_name(f"{dst.name}.tmp-{os.getpid()}")
@@ -132,7 +130,7 @@ def _backup_plan_inputs(db_path: Path) -> None:
         os.replace(tmp, dst)
     finally:
         tmp.unlink(missing_ok=True)
-    _prune_old_backups(db_path, RETENTION_COUNT, ".plan-inputs.json")
+    _prune_old_backups(db_path, RETENTION_COUNT, suffix)
 
 
 def _prune_old_backups(db_path: Path, keep: int, suffix: str = ".db") -> int:
@@ -172,6 +170,8 @@ def run_startup_backup() -> None:
     worse than no backup).
     """
     try:
+        from app.services import pay_schedule, plan_inputs
+
         db_path = _resolve_db_path()
         if db_path is None:
             return  # non-SQLite — skip silently
@@ -183,10 +183,11 @@ def run_startup_backup() -> None:
         for old in _backup_dir(db_path).glob("*.db*"):
             _owner_only(old)
 
-        try:
-            _backup_plan_inputs(db_path)
-        except Exception as e:  # never at the cost of the database's own backup
-            print(f"[backup] plan inputs FAILED: {e!r}", flush=True)
+        for store, suffix in ((plan_inputs, ".plan-inputs.json"), (pay_schedule, ".pay-schedule.json")):
+            try:
+                _backup_side_file(db_path, store.file_for(db_path), suffix)
+            except Exception as e:  # never at the cost of the database's own backup
+                print(f"[backup] {suffix} FAILED: {e!r}", flush=True)
 
         target = _today_backup_path(db_path)
         if target.exists():

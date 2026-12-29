@@ -16,6 +16,23 @@ Real balances are deliberately excluded (public repo).
 
 ---
 
+## Status — 2026-12-29
+
+Fixed, each with a test in `backend/tests/test_ai_answers_responsive.py` or
+`mobile/scripts/test-ask-intent.mjs`: **1, 2** (Ask panel, Dashboard card and briefing; see
+below for the two left), **3, 4, 5, 6, 7, 8, 9, 10, 12, 13**. **11** was already fixed.
+From **14**: `has_model()` on every path, one HTTP round trip instead of two, real errors logged
+instead of reported as "model unavailable", and the phone/laptop refund divergence.
+
+Still open: research synthesis and the rotation narrative are not yet behind the number check
+(they fall back to a template when the model is off, but their text is unchecked when it is on);
+prompt-injection hardening; a wall-clock deadline on model calls; history length caps; the
+phone's "last week" / "last 30 days" windows still differ from the laptop's by a day or a
+boundary; the phone still answers some questions the laptop declines; no advice guard on the
+phone. A claim with no number in it ("badly overdrawn") is beyond what a number check can catch.
+
+---
+
 ## Summary
 
 | | |

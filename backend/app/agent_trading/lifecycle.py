@@ -32,6 +32,20 @@ NYSE_HOLIDAYS_2026 = {
     datetime.date(2026, 11, 26),  # Thanksgiving
     datetime.date(2026, 12, 25),  # Christmas
 }
+# 2027 — holidays that fall on a weekend are observed on the nearest weekday.
+NYSE_HOLIDAYS_2027 = {
+    datetime.date(2027, 1, 1),    # New Year's Day
+    datetime.date(2027, 1, 18),   # MLK Jr. Day
+    datetime.date(2027, 2, 15),   # Washington's Birthday
+    datetime.date(2027, 3, 26),   # Good Friday
+    datetime.date(2027, 5, 31),   # Memorial Day
+    datetime.date(2027, 6, 18),   # Juneteenth (observed)
+    datetime.date(2027, 7, 5),    # Independence Day (observed)
+    datetime.date(2027, 9, 6),    # Labor Day
+    datetime.date(2027, 11, 25),  # Thanksgiving
+    datetime.date(2027, 12, 24),  # Christmas (observed)
+}
+NYSE_HOLIDAYS = NYSE_HOLIDAYS_2026 | NYSE_HOLIDAYS_2027
 
 
 # --------------------------------------------------------------------------- market hours
@@ -42,7 +56,7 @@ def market_session(now: datetime.datetime | None = None) -> tuple[str, str]:
     now = now.replace(tzinfo=ET) if now.tzinfo is None else now.astimezone(ET)
     if now.weekday() >= 5:
         return ("closed", "weekend")
-    if now.date() in NYSE_HOLIDAYS_2026:
+    if now.date() in NYSE_HOLIDAYS:
         return ("closed", "exchange holiday")
     open_t = now.replace(hour=9, minute=30, second=0, microsecond=0)
     close_t = now.replace(hour=16, minute=0, second=0, microsecond=0)

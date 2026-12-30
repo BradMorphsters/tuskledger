@@ -423,3 +423,24 @@ def test_run_cycle_on_a_refused_read_saves_no_stop_references(cycle_env):
     with pytest.raises(HTTPException):
         cycle_env.run()
     assert cycle_env.r.agent_trading_stops()["activated_at"] is None
+
+
+def test_autorun_status_endpoint_and_refusal_mapping(cycle_env, monkeypatch):
+    from app.agent_trading import autorun as ar
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_TRADING_AUTORUN", True)
+    out = cycle_env.r.agent_trading_autorun()
+    assert out["enabled"] is True and out["places_orders"] is False
+    assert {c["name"] for c in out["checks"]} >= {"market_open", "connected", "not_paused", "research_current"}
+    # the real wiring turns a refused cycle into a recorded skip
+    monkeypatch.setattr(cycle_env.r, "_desktop_notify", lambda *a: None)
+    cycle_env.store().save(AgentState(equity_peak=1500.0))
+    cycle_env.connect(snapshot=_acct(cash=0.0))
+    env = cycle_env.r._autorun_env()
+    env.market_session = lambda: ("open", "test")
+    monkeypatch.setattr("app.database.RealSessionLocal", lambda: type("S", (), {"close": lambda s: None,
+                        "query": lambda s, *a, **k: None, "get_bind": lambda s: None})())
+    row = ar.run_once("scheduled", env, cycle_env.r._autorun_store())
+    assert row["outcome"] == "skipped" and "not trusted" in row["reason"]
+    assert cycle_env.store().load() == AgentState(equity_peak=1500.0)

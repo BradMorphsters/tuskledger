@@ -1521,3 +1521,129 @@ async def agent_trading_demo_run():
         elog.append(e)
         await asyncio.sleep(0.45)  # pace it so the UI streams in, step by step
     return {"ok": True, "cycle_id": cycle_id, "emitted": len(events)}
+
+
+# --------------------------------------------------------------------------- automatic runs
+
+def _autorun_store():
+    from app.agent_trading.autorun import AutorunStore
+    return AutorunStore(resolve_state_path(settings.AGENT_TRADING_STATE).parent / "autorun.json")
+
+
+def _desktop_notify(title: str, body: str) -> None:
+    """A macOS notification, best-effort. Does nothing on other systems or when turned off."""
+    import subprocess
+    import sys
+    if not settings.AGENT_TRADING_AUTORUN_NOTIFY or sys.platform != "darwin":
+        return
+    esc = lambda t: str(t).replace("\\", " ").replace('"', "'")
+    try:
+        subprocess.run(["osascript", "-e",
+                        f'display notification "{esc(body)}" with title "{esc(title)}"'],
+                       timeout=5, capture_output=True, check=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _autorun_env():
+    """Wire the automatic run to the real app: live broker reads, the research files, and the
+    same Run-cycle code the button calls (so an automatic cycle and a manual one are identical)."""
+    import datetime as _dt
+
+    from app.agent_trading import autorun as ar
+    from app.agent_trading.lifecycle import market_session
+    from app.agent_trading.robinhood_agent import connection_status
+    from app.services import research_store as rs
+
+    def _domain():
+        return rs.get_active_domain() or (rs.list_domains() or [None])[0]
+
+    def _entities():
+        dom = _domain()
+        try:
+            return (rs.load_domain(dom).get("entities") or []) if dom else []
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _prices():
+        dom = _domain()
+        try:
+            return (rs.load_prices(dom) or {}) if dom else {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _run_cycle():
+        from app.database import RealSessionLocal
+        db = RealSessionLocal()
+        try:
+            return agent_trading_generate_proposals(cash=2000.0, profile=None,
+                                                    max_price_age_hours=48.0, db=db)
+        except HTTPException as e:
+            raise ar.CycleRefused(str(e.detail)) from e
+        finally:
+            db.close()
+
+    def _snapshot():
+        broker = _read_broker()
+        if broker is None:
+            raise RuntimeError("not connected")
+        return broker.snapshot()
+
+    return ar.Env(
+        now_iso=lambda: _dt.datetime.now(_dt.timezone.utc).isoformat(),
+        now_epoch=time.time,
+        market_session=market_session,
+        connected=lambda: bool(connection_status(_agent_store())["connected"]),
+        load_state=lambda: _store().load(),
+        load_entities=_entities,
+        load_prices=_prices,
+        run_cycle=_run_cycle,
+        read_snapshot=_snapshot,
+        load_stops=lambda: _stop_store().load(),
+        stop_pct=max(0.0, float(settings.AGENT_TRADING_ROTATION_STOP_PCT or 0.0)),
+        notify=_desktop_notify,
+    )
+
+
+def autorun_job(trigger: str = "scheduled") -> Optional[dict]:
+    """Scheduler entry point for the daily run. Never raises; does nothing when turned off."""
+    if not settings.AGENT_TRADING_AUTORUN:
+        return None
+    try:
+        from app.agent_trading.autorun import run_once
+        return run_once(trigger, _autorun_env(), _autorun_store())
+    except Exception:  # noqa: BLE001 — the scheduler thread must never die over this
+        return None
+
+
+def autorun_watch_job() -> Optional[dict]:
+    """Scheduler entry point for the in-between watch (stop hit / research changed)."""
+    if not settings.AGENT_TRADING_AUTORUN:
+        return None
+    try:
+        from app.agent_trading.autorun import watch
+        return watch(_autorun_env(), _autorun_store())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@router.get("/autorun")
+def agent_trading_autorun():
+    """Automatic runs: whether they are on, when, what the readiness checks say right now, and
+    what the recent runs did. Read-only — it runs nothing and makes no broker call."""
+    from dataclasses import asdict
+
+    from app.agent_trading import autorun as ar
+    env = _autorun_env()
+    held = {s["ticker"] for s in agent_trading_stops()["stops"]}
+    checks = ar.blocking_checks(env) + ar.advisory_checks(env, held)
+    rec = _autorun_store().load()
+    return {
+        "enabled": bool(settings.AGENT_TRADING_AUTORUN),
+        "daily_time_et": settings.AGENT_TRADING_AUTORUN_TIME,
+        "watch_minutes": settings.AGENT_TRADING_AUTORUN_WATCH_MINUTES,
+        "places_orders": False,          # a run only queues; every order needs Approve
+        "ready": all(c.ok for c in checks if c.blocking),
+        "checks": [asdict(c) for c in checks],
+        "runs": list(reversed(rec.runs))[:10],
+    }

@@ -6,6 +6,21 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
 
 ## [Unreleased]
 
+### Added — agent trading can run by itself, after checking it is safe to
+- **Automatic runs** (off until you set `AGENT_TRADING_AUTORUN=true`). The
+  app runs a cycle each market morning at 10:00 Eastern, and checks every 30
+  minutes during market hours whether a holding fell to its stop or a research
+  rating changed, running a cycle when one did.
+- **Checks first.** A run goes ahead only if the market is open, Robinhood is
+  connected, the bot isn't paused and the account read is clean. Otherwise it
+  skips and records why. Overdue research and old prices are reported but
+  don't stop a run: they already hold back new buys, and they must not hold
+  back a stop-loss.
+- **It never places an order.** A run can only queue orders; each one still
+  needs your Approve. You get a desktop notification when one is waiting.
+- A card on Agent Trading shows the schedule, each check and the last run.
+- Market holidays for 2027 added.
+
 ### Added — a stop-loss for the rotation strategy
 - **Rotation now proposes selling a holding that falls 8% below its reference
   price.** The other strategies already had a stop; rotation had none. A

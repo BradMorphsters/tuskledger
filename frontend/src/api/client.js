@@ -667,6 +667,7 @@ export const getAgentTradingEvents = (limit = 200) =>
 export const runAgentTradingDemo = () => request('/agent-trading/demo-run', { method: 'POST' });
 // Loop control — pause/resume/re-arm the policy state (active | paused | halted).
 export const getAgentTradingControl = () => request('/agent-trading/control');
+export const getAgentTradingAutorun = () => request('/agent-trading/autorun');
 export const pauseAgentTrading = () => request('/agent-trading/pause', { method: 'POST' });
 export const resumeAgentTrading = () => request('/agent-trading/resume', { method: 'POST' });
 // resetPeak re-baselines the drawdown high-water mark to the sleeve's current value; without it

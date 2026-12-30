@@ -96,6 +96,8 @@ EXPECTED_JOB_IDS = (
     "research_warm_flows",
     "budget_carry_forward",
     "research_daily_snapshots",
+    "agent_trading_autorun",
+    "agent_trading_autorun_watch",
 )
 
 
@@ -171,6 +173,29 @@ def register_background_jobs(scheduler, settings):
             pass
 
     scheduler.add_job(_daily_snapshots, "cron", hour=5, minute=40, id="research_daily_snapshots")
+    # Agent trading, automatic runs (only act when AGENT_TRADING_AUTORUN is on; each job checks
+    # the setting itself, so flipping it needs only a restart). One cycle each market morning,
+    # plus a light watch during market hours for a stop being hit or research changing. A cycle
+    # only queues orders for Approve — see agent_trading/autorun.py.
+    def _agent_autorun():
+        from app.routers.agent_trading import autorun_job
+        autorun_job("scheduled")
+
+    def _agent_autorun_watch():
+        from app.routers.agent_trading import autorun_watch_job
+        autorun_watch_job()
+
+    try:
+        _hh, _mm = (int(x) for x in str(getattr(settings, "AGENT_TRADING_AUTORUN_TIME", "10:00")).split(":")[:2])
+    except ValueError:
+        _hh, _mm = 10, 0
+    scheduler.add_job(_agent_autorun, "cron", day_of_week="mon-fri", hour=_hh, minute=_mm,
+                      timezone="America/New_York", id="agent_trading_autorun",
+                      misfire_grace_time=1800, coalesce=True)
+    _watch = int(getattr(settings, "AGENT_TRADING_AUTORUN_WATCH_MINUTES", 30) or 0)
+    if _watch > 0:
+        scheduler.add_job(_agent_autorun_watch, "interval", minutes=max(5, _watch),
+                          id="agent_trading_autorun_watch", coalesce=True, max_instances=1)
     # New month → new budget, without waiting for the next page load.
     scheduler.add_job(_carry_forward_budget_job, "cron", hour=0, minute=10,
                       id="budget_carry_forward")

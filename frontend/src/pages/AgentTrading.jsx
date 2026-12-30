@@ -24,6 +24,7 @@ import Pill from '../components/Pill'
 import EmptyState from '../components/EmptyState'
 import AgentActivity from '../components/AgentActivity'
 import AgentControl from '../components/AgentControl'
+import AgentAutorun from '../components/AgentAutorun'
 import AgentBacktest from '../components/AgentBacktest'
 import AgentExposure from '../components/AgentExposure'
 import AgentProposals from '../components/AgentProposals'
@@ -144,6 +145,9 @@ export default function AgentTrading() {
 
       {/* Loop control — pause / resume / re-arm + strategy selector */}
       <AgentControl />
+
+      {/* Automatic runs — schedule, readiness checks, what the last run did */}
+      <AgentAutorun />
 
       {/* Human-in-the-loop approval queue — gate-approved orders awaiting your Approve/Reject */}
       <AgentProposals />

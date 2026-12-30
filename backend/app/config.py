@@ -226,6 +226,18 @@ class Settings(BaseSettings):
     # it buys from now on, and the price on the day the rule first ran for anything it already
     # held — so switching this on never proposes a sale by itself. 0.08 = 8%; 0 = off.
     AGENT_TRADING_ROTATION_STOP_PCT: float = 0.08
+    # Automatic cycles. Off by default. When on, the backend runs a cycle each market morning
+    # (AGENT_TRADING_AUTORUN_TIME, US Eastern) and, every AGENT_TRADING_AUTORUN_WATCH_MINUTES
+    # during market hours, checks whether a held name fell to its stop or a research rating
+    # changed, and runs one then. A run first checks that the market is open, Robinhood is
+    # connected, the loop isn't paused and the account read is clean; if not, it skips and
+    # records why. A cycle only QUEUES orders — each one still needs Approve in the app.
+    AGENT_TRADING_AUTORUN: bool = False
+    AGENT_TRADING_AUTORUN_TIME: str = "10:00"
+    AGENT_TRADING_AUTORUN_WATCH_MINUTES: int = 30
+    # Show a desktop notification (macOS) when an automatic run queues an order to approve,
+    # or when the morning run had to be skipped.
+    AGENT_TRADING_AUTORUN_NOTIFY: bool = True
     # Order type for live placement. "market" = fractional shares, instant fill, but exposed to
     # slippage on thin names. "limit" = a marketable limit a few bps through the last price —
     # whole-share only (Robinhood limit orders aren't fractional), with a hard cap on the fill

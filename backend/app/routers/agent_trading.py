@@ -1501,7 +1501,8 @@ async def agent_trading_stream():
         offset = elog.path.stat().st_size if elog.path.exists() else 0
         last_hb = time.time()
         deadline = time.time() + 600  # 10-min safety cap; EventSource auto-reconnects
-        while time.time() < deadline:
+        from app.shutdown_signal import stopping
+        while time.time() < deadline and not stopping.is_set():
             new, offset = elog.read_from(offset)
             for e in new:
                 yield f"data: {json.dumps(e)}\n\n"

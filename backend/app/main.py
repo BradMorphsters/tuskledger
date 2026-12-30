@@ -324,6 +324,13 @@ async def lifespan(app: FastAPI):
     # pre-Alembic DBs via baseline-stamp). Schema changes now flow through
     # alembic/versions/ — do NOT call Base.metadata.create_all() here.
     run_startup_migrations()
+    # Let live event streams end when a restart or stop is asked for, so one open page can't
+    # hold the old process up (see shutdown_signal.py). Never fatal.
+    try:
+        from app import shutdown_signal
+        shutdown_signal.install()
+    except Exception:  # noqa: BLE001
+        pass
     # Seed the curated "common questions per tile" into the Ask Tusk routing-override store so they're
     # guaranteed to route correctly even if a keyword rule hasn't caught up. Idempotent; never fatal.
     try:

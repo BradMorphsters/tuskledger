@@ -6,6 +6,12 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
 
 ## [Unreleased]
 
+### Fixed — the app stopped answering for minutes after a restart
+- With an Agent Trading page open, a backend restart waited for that page's
+  live activity feed to end, up to 10 minutes, and nothing answered until it
+  did. The feed now ends as soon as a stop is asked for. Requests already in
+  progress, such as an order being placed, still finish first.
+
 ### Changed — a new buy gets its stop price when it fills
 - The rotation stop-loss used to give a newly bought name its stop price at the
   next cycle. It now gets one as soon as the fill is read back, measured from

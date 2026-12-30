@@ -28,7 +28,7 @@ from typing import Optional
 from .brokers import parse_account_state, parse_quotes
 from .candidates import holdings_from_state, make_candidate_provider
 from .decisions import Decision
-from .order_policy import OrderPolicy, build_order_args, is_sub_share_limit
+from .order_policy import OrderPolicy, build_order_args, is_sub_share_limit, split_sell_for_limit
 from .sizing import SizingConfig, size_decisions
 from .strategy import StrategyConfig, StrategyDecisionSource
 from .executor import OrderOutcome
@@ -71,12 +71,21 @@ class CyclePlan:
     skipped: list[Decision] = field(default_factory=list)
     drift: list[dict] = field(default_factory=list)
     state: AgentState = field(default_factory=AgentState)
+    # The state this cycle started from. StateStore.merge_cycle(prior_state, state) writes only
+    # what the cycle changed, so a Pause or re-arm made while it ran isn't overwritten.
+    prior_state: AgentState = field(default_factory=AgentState)
+    # The account read couldn't be trusted (failed, empty, or unpriced), so this cycle decided
+    # nothing: no orders, no peak update, and above all no drawdown trip. NOT a halt — nothing is
+    # persisted and the next good read carries on. ``halt_reason`` says what was wrong.
+    unreliable: bool = False
 
     def approved_order_args(self) -> list[dict]:
         """Exactly what Cowork should place — nothing more."""
         return [p.order_args for p in self.approved]
 
     def summary(self) -> str:
+        if self.unreliable:
+            return f"[{self.as_of}] NO CYCLE — {self.halt_reason}; nothing decided, nothing changed"
         if self.halted and not self.sells_only:
             return f"[{self.as_of}] HALTED — {self.halt_reason}; approving nothing"
         if self.halted:
@@ -130,6 +139,39 @@ def _apply(state: AccountState, order: ProposedOrder) -> AccountState:
                         equity_peak=state.equity_peak, trades_today=state.trades_today + 1)
 
 
+# --------------------------------------------------------------------------- read sanity
+
+def snapshot_problems(snapshot: AccountState, persisted: AgentState,
+                      expected_positions: Optional[dict[str, float]] = None) -> list[str]:
+    """Why this account read can't be acted on, as plain sentences. Empty = it can. Pure.
+
+    The drawdown breaker compares the account's value with its high-water mark, so a read that
+    understates the value looks exactly like a crash. That happened: a scheduled job that could
+    not reach Robinhood passed along "$0 and no positions", the gate saw a 100% drawdown, and the
+    loop halted itself. A read is refused when:
+
+    * the parser flagged it (``snapshot.issues``): a held name had no live price, or the total is
+      far from the one the broker reports; or
+    * it is empty — no cash and no positions — while we know the account wasn't: it has a
+      recorded high-water mark, or our own log says it holds shares.
+    """
+    problems = [str(i) for i in (getattr(snapshot, "issues", ()) or ())]
+    had_money = (persisted.equity_peak or 0.0) > 0
+    holds_shares = any(abs(float(q or 0)) > 1e-6 for q in (expected_positions or {}).values())
+    if snapshot.total_value() <= 0 and not snapshot.positions and (had_money or holds_shares):
+        problems.append("the account read came back empty ($0 and no positions)")
+    return problems
+
+
+def _positions_vanished(snapshot: AccountState,
+                        expected_positions: Optional[dict[str, float]]) -> bool:
+    """True when our log says the account holds shares and the read shows none of those names."""
+    expected = {t.upper() for t, q in (expected_positions or {}).items() if abs(float(q or 0)) > 1e-6}
+    if not expected:
+        return False
+    return not (expected & {t.upper() for t in snapshot.positions})
+
+
 # --------------------------------------------------------------------------- plan
 
 def plan_cycle(
@@ -154,12 +196,21 @@ def plan_cycle(
     approved order args are built (market vs marketable-limit); default market.
     """
     as_of = as_of or datetime.now(timezone.utc).date().isoformat()
-    plan = CyclePlan(as_of=as_of, state=persisted)
+    plan = CyclePlan(as_of=as_of, state=persisted, prior_state=persisted)
 
     # A manual pause stops everything until resumed.
     if persisted.paused:
         plan.halted = True
         plan.halt_reason = "paused"
+        return plan
+
+    # A read we can't trust decides nothing — before reconcile, so it can't move the peak, and
+    # before the breaker, so it can't trip it. State is left exactly as it was.
+    problems = snapshot_problems(snapshot, persisted, expected_positions)
+    if problems:
+        plan.halted = True
+        plan.unreliable = True
+        plan.halt_reason = "account read not trusted: " + "; ".join(problems)
         return plan
 
     rec = reconcile(snapshot, persisted,
@@ -178,6 +229,16 @@ def plan_cycle(
         # Persisted halt survives restarts — no new buys until a human re-arms; exits still run.
         plan.halted, plan.sells_only = True, True
         plan.halt_reason = "halted (awaiting re-arm)"
+    elif drawdown > config.max_drawdown_pct and _positions_vanished(snapshot, expected_positions):
+        # The value fell past the limit in the same read in which every position our log shows
+        # is missing. That is far more likely a short read (the positions list came back empty)
+        # than a real loss, so it doesn't get to trip the breaker. If the shares really are gone
+        # (sold outside the app), "Re-arm & reset peak" starts the measure from today's value.
+        return CyclePlan(
+            as_of=as_of, state=persisted, prior_state=persisted, halted=True, unreliable=True,
+            drawdown=plan.drawdown, drift=plan.drift,
+            halt_reason=("account read not trusted: every position the log shows is missing from "
+                         f"it, which would read as a {drawdown:.0%} drop"))
     elif drawdown > config.max_drawdown_pct:
         plan.halted, plan.sells_only = True, True
         plan.halt_reason = "drawdown limit hit"
@@ -198,25 +259,52 @@ def plan_cycle(
             notional=d.target_notional if d.target_notional is not None else default_notional,
             rationale=d.rationale,
         )
-        # Sub-1-share limit orders can't place as sized (Robinhood limits are
-        # whole-share) and build_order_args now REFUSES to inflate them — skip
+        is_sell = d.action.lower().strip() == "sell"
+        if is_sell:
+            order = _exact_full_exit(order, running)
+        # Sub-1-share limit BUYS can't place as sized (Robinhood limits are
+        # whole-share) and build_order_args REFUSES to inflate them — skip
         # here like the /proposals/generate path does, so plan_cycle callers
         # that don't pre-filter (execution, events, runner) get a skip, not a
-        # ValueError mid-plan.
-        if is_sub_share_limit(order, order_policy):
+        # ValueError mid-plan. A sell is never skipped for this: its fraction
+        # goes out as a market order (split_sell_for_limit), or the position
+        # could never be closed.
+        if not is_sell and is_sub_share_limit(order, order_policy):
             plan.skipped.append(d)
             continue
-        result = check_order(order, running, config, wash_sale_lookup)
-        if result.ok:
-            plan.approved.append(
-                PlannedOrder(decision=d, order_args=build_order_args(account_number, order, policy=order_policy),
-                             guardrail=result)
-            )
-            running = _apply(running, order)  # sequential effect for the next check
-        else:
-            plan.blocked.append(OrderOutcome(decision=d, status="blocked", guardrail=result))
+        parts = split_sell_for_limit(order, order_policy) if is_sell else [(order, order_policy)]
+        if not parts:
+            plan.skipped.append(d)
+            continue
+        for part, part_policy in parts:
+            pd = d if part.rationale == d.rationale else replace(d, rationale=part.rationale)
+            result = check_order(part, running, config, wash_sale_lookup)
+            if result.ok:
+                plan.approved.append(
+                    PlannedOrder(decision=pd,
+                                 order_args=build_order_args(account_number, part, policy=part_policy),
+                                 guardrail=result)
+                )
+                running = _apply(running, part)  # sequential effect for the next check
+            else:
+                plan.blocked.append(OrderOutcome(decision=pd, status="blocked", guardrail=result))
 
     return plan
+
+
+def _exact_full_exit(order: ProposedOrder, state: AccountState) -> ProposedOrder:
+    """A sell sized to (about) the whole position sells EXACTLY the shares held.
+
+    The sizer expresses a full exit in dollars rounded to the cent; turned back into shares that
+    lands a hair off the real quantity — over, and the no-shorting check blocks the exit; under,
+    and a sliver of a share is left behind as a position that can never be closed. Within half a
+    percent of the holding, the holding's own share count is what's meant."""
+    held = state.positions.get(order.ticker.upper().strip())
+    if not held or held.qty <= 0:
+        return order
+    if abs(order.resolved_qty() - held.qty) <= 0.005 * held.qty:
+        return replace(order, qty=held.qty, notional=None)
+    return order
 
 
 # --------------------------------------------------------------------------- record
@@ -237,6 +325,8 @@ def cycle_log_rows(plan: CyclePlan, fills: Optional[list] = None) -> list[dict]:
         }
 
     rows: list[dict] = []
+    if plan.unreliable:
+        return rows   # no decision was made on a read we didn't trust — nothing to log as one
     if plan.halted:
         # record the proposals we declined to act on (all of them when paused; buys when
         # sells-only) — then fall through for any exits the gate approved/blocked.
@@ -267,7 +357,7 @@ def record_cycle(plan: CyclePlan, fills=None, *, log_path=None, state_store=None
             for r in rows:
                 fh.write(json.dumps(r) + "\n")
     if state_store is not None:
-        state_store.save(plan.state)
+        state_store.merge_cycle(plan.prior_state, plan.state)
     return rows
 
 

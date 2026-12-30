@@ -40,6 +40,35 @@ _TIMEOUT_MARKERS = ("timeout", "timed out", "read timeout", "connect timeout",
                     "deadline", "connection reset", "connection aborted")
 
 
+# After a timed-out placement, only an order created this recently can be "the one we just sent".
+_TIMEOUT_MATCH_WINDOW_MIN = 15.0
+
+
+def _orders_since(orders: list, now: str, minutes: float = _TIMEOUT_MATCH_WINDOW_MIN) -> list:
+    """The orders created within ``minutes`` of ``now``. The recent-orders feed goes back months,
+    so matching a timed-out placement against all of it would pair today's lost BUY with a fill
+    of the same stock from last summer and record an order that never existed. An order with no
+    readable creation time is left out — "can't tell" must end as UNKNOWN, never as placed."""
+    try:
+        ref = datetime.fromisoformat(str(now).replace("Z", "+00:00"))
+    except ValueError:
+        return []
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    out = []
+    for o in orders or []:
+        raw = (o or {}).get("created_at") or (o or {}).get("last_transaction_at")
+        try:
+            ts = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        if abs((ref - ts).total_seconds()) <= minutes * 60.0:
+            out.append(o)
+    return out
+
+
 def _is_timeout_class(e: BaseException) -> bool:
     """True if the failure looks like a network timeout / interrupted round-trip (vs a clean
     broker reject). Checks the exception type name and the flattened message."""
@@ -159,7 +188,13 @@ def place_approved_proposal(
     # Idempotency key (finding #2): a deterministic client order id, attached to the placement (it
     # rides in the place log, not the MCP args) so a placement is traceable and a timeout can be
     # reconciled instead of blindly retried.
-    coid = client_order_id(proposal.cycle_id or "cycle", proposal.ticker, proposal.side, 0)
+    # Keyed on the proposal, not just (cycle, ticker, side): one exit can be two orders (whole
+    # shares at a limit + the fraction at market) and each needs its own key.
+    try:
+        seq = int(str(proposal.id)[:8], 16)
+    except ValueError:
+        seq = 0
+    coid = client_order_id(proposal.cycle_id or "cycle", proposal.ticker, proposal.side, seq)
 
     try:
         # Faithful replay: place EXACTLY the approved order_args when the broker supports it
@@ -179,7 +214,7 @@ def place_approved_proposal(
             matched = False
             if hasattr(broker, "recent_orders"):
                 try:
-                    recent = broker.recent_orders()
+                    recent = _orders_since(broker.recent_orders(), now)
                     planned = [{"symbol": proposal.ticker, "side": proposal.side}]
                     matched = 0 in find_duplicates(planned, recent)
                 except Exception:  # noqa: BLE001 — a failed reconcile read is treated as "unknown"
@@ -332,13 +367,21 @@ def run_live_cycle(
 
         persisted = state_store.load() if state_store is not None else AgentState()
         plan = plan_cycle(account_number=account_number, snapshot=snapshot, decisions=decisions,
-                          config=grc, persisted=persisted, order_policy=order_policy, as_of=today)
+                          config=grc, persisted=persisted, order_policy=order_policy, as_of=today,
+                          **({"wash_sale_lookup": wash_sale_lookup} if wash_sale_lookup else {}))
         if state_store is not None:
-            state_store.save(plan.state)
+            state_store.merge_cycle(plan.prior_state, plan.state)
     except Exception as e:  # noqa: BLE001 — a broken cycle must alert, not vanish
         if alert_log:
             alert_log.emit(alerts.cycle_error(f"live cycle failed: {type(e).__name__}: {e}"))
         return {"ok": False, "error": str(e), "queued": 0, "skipped": []}
+
+    if plan.unreliable:
+        # The account read couldn't be trusted: nothing was decided and nothing was halted.
+        # Leave the approval queue alone too (no supersede) — say so and try again next cycle.
+        if alert_log:
+            alert_log.emit(alerts.cycle_error(f"cycle skipped — {plan.halt_reason}"))
+        return {"ok": False, "error": plan.halt_reason, "unreliable": True, "queued": 0, "skipped": []}
 
     if alert_log:
         if plan.halted:

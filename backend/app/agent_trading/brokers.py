@@ -24,6 +24,42 @@ class BrokerError(RuntimeError):
     """Raised when a broker cannot (or must not) execute an order."""
 
 
+class SnapshotError(BrokerError):
+    """The account read did not come back as a usable account (an error payload, or a shape with
+    no balance in it). Raised instead of returning a $0 account: a failed read that is taken for
+    an empty account looks like a 100% loss to the drawdown breaker."""
+
+
+def _payload_error(payload) -> str:
+    """The error text of an MCP result that failed (``{"_error": ...}``), else ''."""
+    if isinstance(payload, dict) and payload.get("_error"):
+        return str(payload["_error"])
+    return ""
+
+
+# Where a read payload keeps its list of rows (after the ``data`` envelope is stripped).
+_LIST_KEYS = ("accounts", "positions", "equity_positions", "results", "items", "orders", "quotes")
+
+
+def positions_list(payload) -> list:
+    """The position rows of a get_equity_positions payload. An account with no positions is an
+    empty list under a known key; anything else that has no list in it is a failed read, and
+    raises :class:`SnapshotError` rather than pass for "no positions"."""
+    if isinstance(payload, list):
+        return payload
+    err = _payload_error(payload)
+    if err:
+        raise SnapshotError(f"positions read failed: {err}")
+    body = _unwrap(payload)
+    if isinstance(body, list):
+        return body
+    if isinstance(body, dict):
+        for k in _LIST_KEYS:
+            if isinstance(body.get(k), list):
+                return body[k]
+    raise SnapshotError("positions read came back in a shape with no positions list")
+
+
 @dataclass(frozen=True)
 class Fill:
     ticker: str
@@ -230,7 +266,7 @@ def _as_list(payload) -> list:
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
-        for k in ("accounts", "positions", "equity_positions", "results", "items", "orders", "quotes"):
+        for k in _LIST_KEYS:
             if isinstance(payload.get(k), list):
                 return payload[k]
     return []
@@ -311,6 +347,10 @@ def parse_tradability(payload) -> dict[str, dict]:
     return out
 
 
+# How far our own total may sit from the broker's reported total before the read is flagged.
+SNAPSHOT_TOTAL_TOLERANCE = 0.25
+
+
 def parse_account_state(
     portfolio: dict,
     positions,
@@ -327,8 +367,18 @@ def parse_account_state(
 
     ``equity_peak`` / ``trades_today`` are the snapshot's own values; when a StateStore is
     in play, reconcile() overrides both with the persisted policy values.
+
+    A read that failed raises :class:`SnapshotError` — it never comes back as a $0 account. A read
+    that worked but can't be fully valued (a held name with no live price, or a total far from the
+    one Robinhood reports) comes back with ``issues`` set, so the cycle can refuse to act on it.
     """
-    p = _unwrap(portfolio) or {}
+    err = _payload_error(portfolio)
+    if err:
+        raise SnapshotError(f"portfolio read failed: {err}")
+    p = _unwrap(portfolio)
+    if not isinstance(p, dict) or not any(
+            k in p for k in ("cash", "buying_power", "total_value", "equity")):
+        raise SnapshotError("portfolio read came back with no balance in it")
     quotes = quotes or {}
     bp = p.get("buying_power")
     # NEVER fall back to total_value for spendable cash: on a schema drift that would make the whole
@@ -339,9 +389,10 @@ def parse_account_state(
         cash = (_num(bp, "buying_power", "unleveraged_buying_power")
                 if isinstance(bp, dict) else _num(p, "buying_power"))
 
-    items = positions if isinstance(positions, list) else _as_list(positions)
+    items = positions_list(positions)
     pos: dict[str, Position] = {}
     prices: dict[str, float] = {}
+    issues: list[str] = []
     for item in items:
         sym = _sym(item, "symbol", "ticker", "instrument_symbol")
         qty = _num(item, "quantity", "shares", "qty")
@@ -349,12 +400,25 @@ def parse_account_state(
             continue
         avg = _num(item, "average_buy_price", "average_cost", "avg_cost", "cost_basis_per_share")
         pos[sym] = Position(qty=qty, avg_price=avg)
-        mark = quotes.get(sym)
-        if mark is None:
-            mark = _num(item, "last_trade_price", "mark_price", "last_price", "price", default=avg)
+        # A quote of 0 (a row with no price field in it) is a missing price, not a worthless stock.
+        mark = quotes.get(sym) or 0.0
+        if mark <= 0:
+            mark = _num(item, "last_trade_price", "mark_price", "last_price", "price")
+        if mark <= 0:
+            # Valued at cost so the row still shows, but flagged: cost is not what it's worth, and
+            # a peak or a drawdown measured from it would be wrong in either direction.
+            issues.append(f"no live price for {sym}")
+            mark = avg
         prices[sym] = mark
     total = cash + sum(q.qty * prices.get(s, q.avg_price) for s, q in pos.items())
-    return AccountState(cash=cash, positions=pos, prices=prices, equity_peak=total, trades_today=0)
+    # Cross-check against the broker's own total when it gives one. A wide gap means something
+    # in this read is missing or stale (a position list that came back short, a bad quote).
+    reported = _num(p, "total_value", "equity")
+    if reported > 0 and abs(total - reported) / reported > SNAPSHOT_TOTAL_TOLERANCE:
+        issues.append(f"positions and cash add up to ${total:,.2f} but Robinhood reports "
+                      f"${reported:,.2f}")
+    return AccountState(cash=cash, positions=pos, prices=prices, equity_peak=total, trades_today=0,
+                        issues=tuple(issues))
 
 
 class RobinhoodMCPBroker:
@@ -410,8 +474,16 @@ class RobinhoodMCPBroker:
             )
 
     def _read(self, tool: str, args: dict):
+        """Call a read tool. A tool-level error (the MCP result came back flagged as an error)
+        raises instead of flowing on as a payload: parsed as data it reads as "nothing there" —
+        no cash, no positions, no orders. ``review_equity_order`` is exempt, since its warnings
+        are the answer."""
         self._require_read()
-        return self._mcp_client(tool, args)
+        out = self._mcp_client(tool, args)
+        err = _payload_error(out)
+        if err and tool != _REVIEW_TOOL:
+            raise BrokerError(f"{tool} failed: {err}")
+        return out
 
     # -- reads ---------------------------------------------------------------
     def ping(self) -> dict:
@@ -436,7 +508,7 @@ class RobinhoodMCPBroker:
     def snapshot(self) -> AccountState:
         acct = self.account_number
         portfolio = self._read("get_portfolio", {"account_number": acct})
-        positions = _as_list(self._read("get_equity_positions", {"account_number": acct}))
+        positions = positions_list(self._read("get_equity_positions", {"account_number": acct}))
         syms = [s for s in (_sym(p, "symbol", "ticker", "instrument_symbol") for p in positions) if s]
         quotes = parse_quotes(self._read("get_equity_quotes", {"symbols": syms})) if syms else {}
         return parse_account_state(portfolio, positions, quotes, account_number=acct)

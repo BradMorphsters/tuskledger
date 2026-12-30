@@ -99,8 +99,11 @@ def reconcile(
     """
     value = live.total_value()
     prior_peak = state.equity_peak or 0.0
-    new_peak = max(prior_peak, value)
-    new_high = value >= prior_peak and value > 0
+    # A snapshot whose value can't be trusted (see AccountState.issues) never moves the peak: an
+    # overstated value would set a high-water mark the real account then "falls" from.
+    trusted = not getattr(live, "issues", ())
+    new_peak = max(prior_peak, value) if trusted else prior_peak
+    new_high = trusted and value >= prior_peak and value > 0
 
     drift: list[DriftItem] = []
     tickers = set(expected_positions) | set(live.positions)
@@ -117,6 +120,8 @@ def reconcile(
         prices=live.prices,
         equity_peak=new_peak,
         trades_today=executed_today,
+        settled_cash=live.settled_cash,
+        issues=tuple(getattr(live, "issues", ()) or ()),
     )
     updated = replace(state, equity_peak=new_peak, last_reconciled=now or _now())
     return ReconcileResult(account_state=account_state, state=updated, drift=drift, new_high=new_high)
@@ -171,6 +176,27 @@ class StateStore:
             if reset_peak:
                 changes["equity_peak"] = 0.0
             s = replace(self.load(), **changes)
+            self.save(s)
+            return s
+
+    def merge_cycle(self, base: AgentState, new: AgentState) -> AgentState:
+        """Persist what a cycle worked out (peak, halt trip, reconcile time) without undoing
+        anything a person changed while it ran.
+
+        A cycle loads the state, spends seconds reading the broker, then writes. Saving its whole
+        copy back would restore the flags it loaded: a Pause clicked mid-cycle would be lost, and
+        so would a re-arm. So the cycle's fields are applied one by one, each only if the stored
+        value is still the one the cycle started from (``base``). ``paused`` and ``strategy``
+        belong to the person and are never written here."""
+        with _STATE_LOCK:
+            cur = self.load()
+            changes = {}
+            for f in ("equity_peak", "halted", "last_reconciled"):
+                if getattr(new, f) != getattr(base, f) and getattr(cur, f) == getattr(base, f):
+                    changes[f] = getattr(new, f)
+            if not changes:
+                return cur
+            s = replace(cur, **changes)
             self.save(s)
             return s
 

@@ -132,9 +132,24 @@ def make_wash_sale_lookup(
 def db_txn_fetcher(db) -> TxnFetcher:
     """A fetcher backed by the Tusk Ledger DB — taxpayer-wide across all accounts.
 
+    That includes the agent's OWN account. It isn't linked through Plaid, so its trades are not
+    in ``investment_transactions``; they come from the agent's decision log (the same source the
+    Trading Tax page uses). Without them the check was blind to the one account it trades in: a
+    name the agent sold at a loss could be bought straight back.
+
     Imports ORM models lazily so this module stays importable (and the rule testable)
     without SQLAlchemy.
     """
+    def _agent_rows(symbol: str, since: datetime.date) -> list[dict]:
+        try:
+            from app.services.agent_trades import agent_txns  # lazy
+            rows = agent_txns(db)
+        except Exception:  # noqa: BLE001 — the linked accounts' check must survive a bad log
+            return []
+        sym = symbol.upper()
+        return [t for t in rows if str(t.get("symbol") or "").upper() == sym
+                and t.get("date") is not None and t["date"] >= since]
+
     def fetch(symbol: str, since: datetime.date) -> list[dict]:
         from app.models import InvestmentTransaction, Security  # lazy
 
@@ -160,7 +175,7 @@ def db_txn_fetcher(db) -> TxnFetcher:
                 "fees": it.fees or 0.0,
                 "plaid_investment_transaction_id": it.plaid_investment_transaction_id,
             })
-        return out
+        return out + _agent_rows(symbol, since)
 
     return fetch
 

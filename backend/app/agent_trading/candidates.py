@@ -151,6 +151,7 @@ def build_candidates(
             theme_trend_up=theme_up,
             held_qty=_to_float(hold.get("qty")) or 0.0,
             avg_cost=_to_float(hold.get("avg_cost")) or 0.0,
+            stop_ref=_to_float(hold.get("stop_ref")) or 0.0,
         ))
 
     # Orphaned holdings: a held name that ISN'T in the active universe (e.g. left over after

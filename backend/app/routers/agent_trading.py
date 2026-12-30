@@ -65,10 +65,29 @@ def _control_payload(store: StateStore) -> dict:
     }
 
 
+def _stop_store():
+    from app.agent_trading.stops import StopStore
+    return StopStore(resolve_state_path(settings.AGENT_TRADING_STATE).parent / "stops.json")
+
+
+def _with_stop_refs(holdings: dict, book) -> dict:
+    """The holdings dict with each name's stop reference price added, for the Analyst."""
+    return {t: {**h, "stop_ref": book.price_for(t)} for t, h in holdings.items()}
+
+
+def _run_state() -> dict:
+    """Halted / paused as they are NOW, from the policy state — the same source /control reads.
+    The decision log only knows what the last logged cycle saw, so a halt that was since
+    re-armed (or one tripped by a cycle that logged nothing) made /status and /control disagree."""
+    s = _store().load()
+    return {"halted": s.halted, "paused": s.paused, "run_state": control_status(s)}
+
+
 @router.get("/status")
 def agent_trading_status():
     """Is there a log, when did it last run, what mode, is it halted."""
     s = log.status(_path())
+    s.update(_run_state())
     s["kill_switch_url"] = ROBINHOOD_KILL_URL
     return s
 
@@ -77,6 +96,7 @@ def agent_trading_status():
 def agent_trading_summary():
     rows = log.load_rows(_path())
     out = log.summary(rows)
+    out.update(_run_state())
     out["kill_switch_url"] = ROBINHOOD_KILL_URL
     return out
 
@@ -126,7 +146,21 @@ def agent_trading_sleeve():
         "deployable": round(max(0.0, deployable), 2),  # what a new buy can actually use
         "positions": len(snap.positions),
         "order_type": str(settings.AGENT_TRADING_ORDER_TYPE).lower(),
+        # Anything that would make a cycle refuse this read (a held name with no live price, a
+        # total far from Robinhood's own). Empty = a clean read.
+        "read_issues": list(getattr(snap, "issues", ()) or ()),
     }
+
+
+@router.get("/stops")
+def agent_trading_stops():
+    """The rotation stop-loss levels as last saved: each held name's reference price and the
+    price at which a sale would be proposed. Read-only (levels are set by a live cycle)."""
+    from app.agent_trading.stops import stop_levels
+    pct = max(0.0, float(settings.AGENT_TRADING_ROTATION_STOP_PCT or 0.0))
+    book = _stop_store().load()
+    return {"stop_pct": pct, "active": pct > 0, "activated_at": book.activated_at,
+            "stops": stop_levels(book, pct) if pct > 0 else []}
 
 
 @router.get("/activity")
@@ -501,6 +535,12 @@ def agent_trading_generate_proposals(
     prices = rs.load_prices(dom) or {}
     entities = (rs.load_domain(dom).get("entities") or [])
     by_ticker = {(e.get("ticker") or "").upper(): e for e in entities if e.get("ticker")}
+    if not by_ticker:
+        # With no research list every holding looks like a leftover from another industry, and
+        # the rotation rule would propose selling all of them. An empty list is a data problem.
+        raise HTTPException(status_code=409, detail=(
+            f"The research list for {dom!r} is empty, so there is nothing to rank. No cycle was "
+            "run — with no list, every holding would be proposed for sale."))
 
     # Size against the LIVE sleeve when Tusk Ledger is the connected agent (real cash + positions);
     # only fall back to the sim `cash` when not connected. This is what makes the queue reflect
@@ -536,6 +576,19 @@ def agent_trading_generate_proposals(
     else:
         snapshot = AccountState(cash=cash, positions={}, prices={}, equity_peak=cash, trades_today=0)
 
+    # Rotation stop-loss: each held name's stop is measured from a kept reference price (see
+    # stops.py) — today's price for what is already held, cost for what the bot buys from here.
+    # Worked out now so this cycle can use it; saved only once the read has proved trustworthy.
+    stop_pct = max(0.0, float(settings.AGENT_TRADING_ROTATION_STOP_PCT or 0.0))
+    stop_book, stop_book_changed = None, False
+    _log_rows = log.load_rows(_path())
+    if live and stop_pct > 0 and sel == "rotation" and not snapshot.issues:
+        from app.agent_trading.stops import sync as _sync_stops
+        stop_book, stop_book_changed = _sync_stops(
+            _stop_store().load(), snapshot, _log_rows,
+            now=__import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat())
+        holdings = _with_stop_refs(holdings, stop_book)
+
     candidates = make_candidate_provider(dom, holdings, today=today, prices_override=prices)([], today)
 
     # Finnhub estimate-revision tilt: rising analyst estimates lift a name's rotation rank, falling
@@ -554,7 +607,7 @@ def agent_trading_generate_proposals(
     from app.agent_trading.order_policy import OrderPolicy
     cap = settings.AGENT_TRADING_MAX_DEPLOYED or 0.0
     total_val = snapshot.total_value() or 1.0
-    strat_cfg = StrategyConfig(profile=sel)
+    strat_cfg = StrategyConfig(profile=sel, rotation_stop_pct=stop_pct if stop_book is not None else 0.0)
     if cap > 0:
         per_pos = cap / max(1, strat_cfg.max_new_positions)
         frac = min(0.10, per_pos / total_val)
@@ -663,7 +716,9 @@ def agent_trading_generate_proposals(
         from app.agent_trading.order_policy import is_sub_share_limit
         _kept = []
         for d in decisions:
-            if d.action.lower().strip() != "hold" and d.target_notional is not None:
+            # Buys only: a sell under one share still has to be able to close the position, so the
+            # gate sends its fraction out as a market order instead (split_sell_for_limit).
+            if d.action.lower().strip() == "buy" and d.target_notional is not None:
                 po = ProposedOrder(ticker=d.ticker, side=d.action, ref_price=d.ref_price,
                                    notional=d.target_notional)
                 if is_sub_share_limit(po, order_policy):
@@ -680,13 +735,54 @@ def agent_trading_generate_proposals(
     # executor uses); plan.state is persisted back so a drawdown trip here survives.
     state_store = _store()
     persisted = state_store.load()
-    _log_rows = log.load_rows(_path())
+    if not live:
+        # A simulated sleeve has nothing to do with the real account's high-water mark. Measure
+        # it from its own starting cash, and (below) never write what it finds to the live state —
+        # a $2,000 pretend sleeve would otherwise become the peak the real account "fell" from.
+        from dataclasses import replace as _replace
+        persisted = _replace(persisted, equity_peak=0.0)
     executed_today = sum(1 for r in _log_rows
                          if r.get("status") == "executed" and r.get("as_of") == today)
+    # What our own log says the sleeve holds — lets the gate recognise an account read that
+    # came back empty when it shouldn't have.
+    expected = {p["ticker"]: p["qty"] for p in log.positions(_log_rows)} if live else {}
+    # Wash-sale check on every order the gate sees (buys AND sells), across the linked accounts
+    # and the agent's own trades. A flag is a caution on the approval card, not a veto.
+    _ws_reasons: dict = {}
+    _gate_ws = None
+    try:
+        _gate_ws = make_db_wash_sale_lookup(
+            db, on_flag=lambda s, side, why: _ws_reasons.__setitem__((s.upper(), side.lower()), why))
+    except Exception:  # noqa: BLE001 — wash-sale wiring must never break a cycle
+        _gate_ws = None
     plan = plan_cycle(account_number=(live_account if live else "approval-queue"), snapshot=snapshot,
                       decisions=decisions, config=grc, persisted=persisted,
-                      executed_today=executed_today, order_policy=order_policy, as_of=today)
-    state_store.save(plan.state)
+                      expected_positions=expected,
+                      executed_today=executed_today, order_policy=order_policy, as_of=today,
+                      **({"wash_sale_lookup": _gate_ws} if _gate_ws else {}))
+    if plan.unreliable:
+        # The account read can't be trusted (empty, unpriced, or off from Robinhood's own total).
+        # Nothing was decided, nothing halted, the queue is untouched. Say why and stop.
+        try:
+            from app.agent_trading import alerts as _alerts
+            _alert_log().emit(_alerts.cycle_error(f"cycle skipped — {plan.halt_reason}"))
+        except Exception:  # noqa: BLE001
+            pass
+        raise HTTPException(status_code=502, detail=(
+            f"No cycle was run: {plan.halt_reason}. Nothing was changed and the bot was not "
+            "halted. Try again in a minute; if it keeps happening, Disconnect then Connect."))
+    # Put the specific reason on the card in place of the gate's generic wash-sale line.
+    for _p in plan.approved:
+        _why = _ws_reasons.get(((_p.decision.ticker or "").upper(), (_p.decision.action or "").lower()))
+        if _why:
+            _p.guardrail.warnings = [_why if "wash-sale risk" in w else w for w in _p.guardrail.warnings]
+    if live:
+        state_store.merge_cycle(plan.prior_state, plan.state)
+        if stop_book is not None and stop_book_changed:
+            try:
+                _stop_store().save(stop_book)
+            except Exception:  # noqa: BLE001 — recomputed next cycle; never fail a cycle on it
+                pass
 
     cycle_id, queued = generate_proposals(_proposal_store(), plan)
     # Stream the cycle to the live activity timeline (cycle_started → read → per-order gate → done).
@@ -721,6 +817,8 @@ def agent_trading_generate_proposals(
                            for o in plan.blocked],
         "stale_skipped": [{"ticker": t, "reason": r} for t, r in sorted(skips.items())],
         "proposals": [_proposal_dict(p) for p in queued],
+        "stops": (__import__("app.agent_trading.stops", fromlist=["stop_levels"])
+                  .stop_levels(stop_book, stop_pct) if stop_book is not None else []),
         "reconciled": reconciled,
         "note": note,
     }
@@ -878,6 +976,15 @@ def _held_tickers(db: Session) -> set[str]:
     into a forced exit in the rotation strategy, so drops of held names need explicit consent."""
     from app.models import Holding, Security
     out: set[str] = set()
+    # The agent's own sleeve. It is NOT linked through Plaid, so the holdings table never has
+    # it; its positions come from the agent's decision log. These are the very names a drop
+    # would turn into a sell, so they must count as held. Real data only (not the demo).
+    try:
+        from app.database import real_engine
+        if db.get_bind() is real_engine:
+            out |= {p["ticker"].upper() for p in log.positions(log.load_rows(_path()))}
+    except Exception:  # noqa: BLE001 — an unreadable log must not block the review
+        pass
     try:
         rows = (db.query(Holding, Security)
                 .join(Security, Holding.plaid_security_id == Security.plaid_security_id).all())
@@ -1257,9 +1364,17 @@ def agent_trading_ranking(profile: str = Query(None, description="profile to ran
             connected = True
     except Exception:  # noqa: BLE001 — ranking must still render without a live read
         holdings = {}
+    # Stored stop references only (read-only here): a name already past its stop shows as an exit.
+    stop_pct = max(0.0, float(settings.AGENT_TRADING_ROTATION_STOP_PCT or 0.0))
+    stop_book = _stop_store().load() if (stop_pct > 0 and sel == "rotation") else None
+    if stop_book is not None:
+        holdings = _with_stop_refs(holdings, stop_book)
     candidates = make_candidate_provider(dom, holdings, today=today)([], today)
-    cfg = StrategyConfig(profile=sel)
+    cfg = StrategyConfig(profile=sel, rotation_stop_pct=stop_pct if stop_book is not None else 0.0)
     rows = [r.__dict__ for r in rank_universe(candidates, cfg)]
+    for r in rows:
+        ref = stop_book.price_for(r["ticker"]) if (stop_book is not None and r["held"]) else 0.0
+        r["stop_price"] = round(ref * (1 - stop_pct), 4) if ref > 0 else None
     held_rows = [r for r in rows if r["held"]]
 
     # Rank trend: compare each name to the most recent prior-day snapshot (+N climbed, −N fell),

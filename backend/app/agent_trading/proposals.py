@@ -123,7 +123,9 @@ def proposals_from_plan(plan, *, cycle_id: str, now: Optional[str] = None,
             est_notional=float(notional or 0.0),
             qty=float(qty) if qty is not None else None,
             rationale=getattr(d, "rationale", "") or "",
-            guardrail_notes=list(getattr(getattr(p, "guardrail", None), "reasons", []) or []),
+            # An approved order has no veto reasons; what the gate let through with a caution
+            # (wash-sale risk, an unverifiable settled-cash check) is in ``warnings``.
+            guardrail_notes=list(getattr(getattr(p, "guardrail", None), "warnings", []) or []),
             status=PENDING,
             created_at=now,
             expires_at=exp,

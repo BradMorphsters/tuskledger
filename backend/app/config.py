@@ -221,6 +221,11 @@ class Settings(BaseSettings):
     # high-water mark. Sells/exits still run so the loop can cut risk. 0.15 = 15%. Junior miners
     # swing hard — widen it (e.g. 0.25) if the breaker trips on ordinary volatility.
     AGENT_TRADING_MAX_DRAWDOWN: float = 0.15
+    # Stop-loss for the rotation strategy: propose selling a held name once it is this far
+    # (fraction) below its reference price. The reference is what the bot paid for a position
+    # it buys from now on, and the price on the day the rule first ran for anything it already
+    # held — so switching this on never proposes a sale by itself. 0.08 = 8%; 0 = off.
+    AGENT_TRADING_ROTATION_STOP_PCT: float = 0.08
     # Order type for live placement. "market" = fractional shares, instant fill, but exposed to
     # slippage on thin names. "limit" = a marketable limit a few bps through the last price —
     # whole-share only (Robinhood limit orders aren't fractional), with a hard cap on the fill

@@ -42,6 +42,10 @@ class AccountState:
     equity_peak: float
     trades_today: int = 0
     settled_cash: Optional[float] = None   # cash account: settled (T+1) buying power; None = unknown
+    # Reasons this snapshot's VALUE can't be trusted (a held name with no live price, a total that
+    # disagrees with the broker's own). Empty = a clean read. A snapshot with issues must never
+    # move the drawdown high-water mark or trip the breaker (see bridge.snapshot_problems).
+    issues: tuple = ()
 
     def position_value(self, ticker: str) -> float:
         pos = self.positions.get(ticker)

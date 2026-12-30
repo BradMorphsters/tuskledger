@@ -89,6 +89,11 @@ export default function AgentRanking() {
                                fontWeight: 700, color: 'var(--text-secondary)' }}>{r.rank}</span>
                 <span style={{ width: 64, fontWeight: r.held ? 700 : 600 }}>{r.ticker}</span>
                 {r.held && <Pill tone="neutral" soft title={`avg cost $${r.avg_cost}`}>{(+r.held_qty).toFixed(2)} sh</Pill>}
+                {r.held && r.stop_price != null && (
+                  <Pill tone="neutral" soft title="A sale is proposed if the price falls to this. You still approve it.">
+                    stop ${(+r.stop_price).toFixed(2)}
+                  </Pill>
+                )}
                 <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   {s.hint && <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{s.hint}</span>}
                   <Pill tone={s.tone} soft style={{ color: tone, borderColor: tone, minWidth: 0 }}>{s.label}</Pill>

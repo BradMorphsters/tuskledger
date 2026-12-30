@@ -6,6 +6,62 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
 
 ## [Unreleased]
 
+### Added — a stop-loss for the rotation strategy
+- **Rotation now proposes selling a holding that falls 8% below its reference
+  price.** The other strategies already had a stop; rotation had none. A
+  position the bot buys from now on is measured from what it paid. Anything
+  already held when the rule first runs is measured from that day's price (or
+  its cost, if lower), so switching the rule on never proposes a sale by
+  itself. The reference stays put once set. A stop is a proposal like any
+  other: nothing sells until you approve it. Each holding's stop price shows
+  on the Rotation ranking. Set `AGENT_TRADING_ROTATION_STOP_PCT` to change the
+  percentage, or to 0 to turn it off.
+
+### Fixed — agent trading: a failed account read can no longer halt the bot
+A review of the whole agent trading system, after a halt that turned out to be
+false: a job that could not reach Robinhood passed along "$0 and no
+positions", and the drawdown breaker took it for a total loss.
+- **A read that fails is an error, never an empty account.** An error from
+  Robinhood, or a reply with no balance or no positions list in it, now stops
+  the cycle with the reason. Before, it parsed as $0 and no holdings.
+- **A read the bot can't trust decides nothing.** If the account comes back
+  empty when it wasn't, if a held stock has no live price, if the total is far
+  from the one Robinhood reports, or if every position in the bot's own log is
+  missing from a read that would trip the breaker, no cycle runs: no orders,
+  no change to the high-water mark, no halt, and the approval queue is left
+  alone. Run cycle says what was wrong. A real drop still trips the breaker.
+- **A practice cycle no longer touches the real account's high-water mark.**
+  Run cycle while disconnected sizes against a pretend sleeve; its value was
+  being saved as the real peak, so the real account then looked like it had
+  fallen from it.
+- **A cycle no longer undoes a Pause or a re-arm clicked while it ran.** It
+  saved back the whole state it had loaded; it now writes only what it worked
+  out.
+- **The page header and the control panel agree on "halted".** The header read
+  it from the last logged cycle, which could be months old.
+- **Selling a position sells all of it.** A full exit was sized in dollars and
+  converted back to shares, which could land a hair over the holding (blocked
+  as a short sale) or under it (a sliver left behind). And with limit orders,
+  which are whole-share only, 2.7 shares became a 2-share order with the 0.7
+  stranded for good. A sell now uses the exact share count, and under limit
+  orders the fraction goes out as its own small market order, shown as a
+  second card to approve.
+- **Wash-sale cautions now appear, and cover the agent's own account.** The
+  check ran when choosing buys but never reached the gate, so a sell was never
+  flagged; cautions the gate did raise were dropped before the approval card;
+  and the lookup could not see trades in the agent's account, the one account
+  it trades in. All three fixed. A caution is a note on the card, not a block.
+- **A timed-out order is no longer matched to an old one.** After a timeout
+  the bot looks for the order at Robinhood before allowing a retry. It
+  compared against the whole order history, so any earlier fill of the same
+  stock counted as "it went through". Only orders from the last 15 minutes
+  count now; otherwise the order is parked as unknown.
+- **Stocks the agent holds count as held when you drop a name from research.**
+  The check looked only at linked accounts, and the agent's account isn't one,
+  so dropping a name it holds skipped the "you hold this" confirmation.
+- **An empty research list stops the cycle** instead of proposing to sell
+  every holding as "not in the list".
+
 ### Fixed — what a test of the whole app turned up
 - **Unrealized gain no longer counts holdings with no recorded cost.** A fund
   with no cost basis on file (most retirement-plan funds) had its whole value

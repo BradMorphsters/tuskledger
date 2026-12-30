@@ -67,6 +67,12 @@ One cycle, in order:
    `(equity_peak − total_value) / equity_peak` exceeds `max_drawdown_pct`, the whole cycle
    halts: every proposal is logged as `halted` and **no order is placed**. This is the
    circuit breaker — it runs before any individual order is even considered.
+   **A read that can't be trusted never reaches the breaker.** A failed read raises
+   (`SnapshotError`) instead of parsing as $0. A read that is empty when the account wasn't,
+   has a held name with no live price, sits far from the broker's own total, or is missing
+   every position our log shows while "down" past the limit, makes the cycle `unreliable`
+   (`bridge.snapshot_problems`): nothing is decided, the high-water mark is untouched, nothing
+   is halted, and the approval queue is left as it was.
 4. **Per order**, in sequence:
    - `hold` → `skipped`.
    - Build a `ProposedOrder`, then **re-snapshot** so a buy earlier in the same cycle

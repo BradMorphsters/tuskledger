@@ -45,6 +45,10 @@ class StrategyConfig:
     pullback_pct: float = 0.05        # mean_reversion: min pullback from recent high to enter
     target_pct: float = 0.15          # take-profit (all profiles)
     stop_pct: float = 0.08            # stop-loss (all profiles)
+    # rotation only: sell a held name once it is this far below its stop REFERENCE price
+    # (Candidate.stop_ref — see stops.py; not average cost). 0 = off, which is the default here
+    # so the pure engine and the backtest are unchanged; the live cycle turns it on from settings.
+    rotation_stop_pct: float = 0.0
     max_new_positions: int = 3        # cap new buys per cycle
     rotation_top_n: int = 5           # rotation basket size (buy into the top N)
     rotation_exit_n: int = 8          # hysteresis: only SELL a held name once it falls below
@@ -82,6 +86,7 @@ class Candidate:
     theme_trend_up: bool = False  # is the underlying sector in an uptrend
     held_qty: float = 0.0
     avg_cost: float = 0.0
+    stop_ref: float = 0.0         # rotation stop-loss reference price (0 = none; see stops.py)
 
     @property
     def held(self) -> bool:
@@ -200,7 +205,9 @@ def rank_universe(candidates: Sequence[Candidate], cfg: StrategyConfig) -> list[
         d = acts.get(c.ticker)
         action = d.action if d else None
         if cfg.profile == "rotation":
-            if c.research_score < cfg.research_floor:
+            if action == "sell" and "stop-loss" in (d.rationale or ""):
+                status, note = "exit", d.rationale
+            elif c.research_score < cfg.research_floor:
                 status, note = "blocked", f"quality {c.research_score:.2f} below the {cfg.research_floor:.2f} floor"
             elif i <= cfg.rotation_top_n:
                 status, note = "in_basket", f"top {cfg.rotation_top_n} by thesis — owned/bought"
@@ -266,7 +273,20 @@ def _rotation(candidates: Sequence[Candidate], cfg: StrategyConfig) -> list[Deci
     keep_set = {c.ticker for c in ranked[:max(cfg.rotation_exit_n, cfg.rotation_top_n)]}  # held tolerance
 
     decisions: list[Decision] = []
+    # Stop-loss first: a risk exit, so it is unconditional ("thesis") — the sell-to-fund coupling
+    # never holds it back, whatever the name's rank.
+    stopped: set[str] = set()
+    if cfg.rotation_stop_pct > 0:
+        for c in candidates:
+            if c.held and c.stop_ref > 0 and c.price <= c.stop_ref * (1 - cfg.rotation_stop_pct):
+                drop = (c.price - c.stop_ref) / c.stop_ref
+                decisions.append(_sell(
+                    c, f"stop-loss hit ({drop:.0%} from ${c.stop_ref:,.2f}, the price its "
+                       f"{cfg.rotation_stop_pct:.0%} stop is measured from)", exit_kind="thesis"))
+                stopped.add(c.ticker)
     for c in candidates:
+        if c.ticker in stopped:
+            continue
         if c.held and c.ticker not in keep_set:
             if c.research_score < cfg.research_floor:
                 why = (f"exiting — quality {c.research_score:.2f} below the {cfg.research_floor:.2f} "

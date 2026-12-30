@@ -10,7 +10,8 @@ Pure and dependency-free (only the ProposedOrder shape), so it unit-tests withou
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Optional
 
 from .guardrails import ProposedOrder
 
@@ -42,6 +43,40 @@ def is_sub_share_limit(order: ProposedOrder, policy: OrderPolicy | None) -> bool
     if policy is None or policy.order_type != "limit":
         return False
     return order.resolved_qty() < 1.0
+
+
+# Below this many shares a remainder is rounding noise, not a position.
+_DUST_SHARES = 1e-6
+MARKET = OrderPolicy(order_type="market")
+
+
+def split_sell_for_limit(
+    order: ProposedOrder, policy: Optional[OrderPolicy],
+) -> list[tuple[ProposedOrder, Optional[OrderPolicy]]]:
+    """How a SELL is actually placed under ``policy`` — one order, or two.
+
+    Robinhood limit orders are whole-share only, and most positions here were bought as
+    fractional market orders. Flooring a sell of 2.7 shares to a 2-share limit leaves 0.7 behind,
+    and that leftover is under one share, so a limit can never sell it: the position is stranded.
+    So under a limit policy a sell with a fractional part becomes the whole shares as the limit
+    order plus the fraction as a small market order (the only order type that takes a fraction).
+    Buys, market policies and whole-share sells come back unchanged."""
+    if (policy is None or policy.order_type != "limit"
+            or order.side.lower().strip() != "sell"):
+        return [(order, policy)]
+    qty = order.resolved_qty()
+    whole = int(qty + _DUST_SHARES)
+    frac = round(qty - whole, 6)
+    if frac <= _DUST_SHARES:
+        return [(replace(order, qty=float(whole), notional=None), policy)] if whole >= 1 else []
+    parts: list[tuple[ProposedOrder, Optional[OrderPolicy]]] = []
+    if whole >= 1:
+        parts.append((replace(order, qty=float(whole), notional=None), policy))
+    note = "leftover fraction of a share, sold at market (limit orders are whole-share only)"
+    parts.append((replace(order, qty=frac, notional=None,
+                          rationale=f"{order.rationale} — {note}" if order.rationale else note),
+                  MARKET))
+    return parts
 
 
 def limit_price(side: str, ref_price: float, policy: OrderPolicy) -> float:

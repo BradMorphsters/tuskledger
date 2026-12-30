@@ -6,6 +6,14 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
 
 ## [Unreleased]
 
+### Changed — a new buy gets its stop price when it fills
+- The rotation stop-loss used to give a newly bought name its stop price at the
+  next cycle. It now gets one as soon as the fill is read back, measured from
+  what was paid. Existing stop prices are not touched.
+- The approval box and two notes on Agent Trading said nothing is placed from
+  that screen. Approve does send the order to the broker when the bot is
+  connected and armed, and the page now says so.
+
 ### Fixed — two display mistakes on Agent Trading
 - The Positions table and summary cards priced a holding at the price in the
   bot's own log, which for a holding it hadn't traded since was the purchase

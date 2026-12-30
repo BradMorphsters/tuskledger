@@ -108,3 +108,56 @@ def test_store_round_trip_and_levels(tmp_path):
     assert stop_levels(book, 0.08)[0]["stop_price"] == 9.2
     (tmp_path / "stops.json").write_text("not json")
     assert store.load() == StopBook()
+
+
+# --- a new buy gets its reference at the fill, not at the next cycle -------------------------
+
+def _logged_buy(ticker, qty, price, ts):
+    return {"ts": ts, "status": "executed",
+            "decision": {"ticker": ticker, "action": "buy"},
+            "fill": {"ticker": ticker, "side": "buy", "qty": qty, "price": price,
+                     "notional": qty * price, "venue": "robinhood", "ts": ts}}
+
+
+def _log_pos(rows):
+    from app.services import agent_trading_log as _log
+    return _log.positions(rows)
+
+
+def test_new_buy_gets_a_cost_reference_from_the_fill():
+    from app.agent_trading.stops import StopBook, add_for_logged_buys
+    book = StopBook(activated_at="2026-03-02T15:00:00+00:00",
+                    refs={"OLD": {"price": 9.0, "set_at": "2026-03-02T15:00:00+00:00", "basis": "start"}})
+    rows = [_logged_buy("OLD", 5, 20.0, "2026-01-05T15:00:00+00:00"),
+            _logged_buy("NEW", 40, 3.5, "2026-03-02T15:05:00+00:00")]
+    out, changed = add_for_logged_buys(book, rows, _log_pos(rows), now="2026-03-02T15:06:00+00:00")
+    assert changed
+    assert out.refs["NEW"] == {"price": 3.5, "set_at": "2026-03-02T15:06:00+00:00", "basis": "cost"}
+    assert out.refs["OLD"]["price"] == 9.0          # an existing reference is never moved
+
+
+def test_an_order_still_waiting_gets_no_reference():
+    from app.agent_trading.stops import StopBook, add_for_logged_buys
+    book = StopBook(activated_at="2026-03-02T15:00:00+00:00")
+    rows = [_logged_buy("NEW", 40, 0, "2026-03-02T15:05:00+00:00")]     # accepted, not filled yet
+    out, changed = add_for_logged_buys(book, rows, _log_pos(rows), now="2026-03-02T15:06:00+00:00")
+    assert not changed and "NEW" not in out.refs
+
+
+def test_nothing_is_added_before_the_rule_has_started_or_for_older_buys():
+    from app.agent_trading.stops import StopBook, add_for_logged_buys
+    rows = [_logged_buy("AAA", 5, 20.0, "2026-01-05T15:00:00+00:00")]
+    out, changed = add_for_logged_buys(StopBook(), rows, _log_pos(rows), now="2026-03-02T15:06:00+00:00")
+    assert not changed and not out.refs
+    started = StopBook(activated_at="2026-03-02T15:00:00+00:00")
+    out, changed = add_for_logged_buys(started, rows, _log_pos(rows), now="2026-03-02T15:06:00+00:00")
+    assert not changed and not out.refs             # bought before the rule: left to the cycle's baseline
+
+
+def test_running_it_twice_changes_nothing_the_second_time():
+    from app.agent_trading.stops import StopBook, add_for_logged_buys
+    book = StopBook(activated_at="2026-03-02T15:00:00+00:00")
+    rows = [_logged_buy("NEW", 40, 3.5, "2026-03-02T15:05:00+00:00")]
+    once, _ = add_for_logged_buys(book, rows, _log_pos(rows), now="2026-03-02T15:06:00+00:00")
+    twice, changed = add_for_logged_buys(once, rows, _log_pos(rows), now="2026-03-02T16:00:00+00:00")
+    assert not changed and twice.refs == once.refs

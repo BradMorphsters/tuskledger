@@ -126,8 +126,9 @@ export default function AgentProposals() {
 
       <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: '0 2px 12px', display: 'flex', alignItems: 'center', gap: 6 }}>
         <ShieldCheck size={14} style={{ color: GREEN }} />
-        These passed the guardrail gate. Approving queues an order for the bound agent to place —
-        nothing is placed from this screen, and rejecting discards it.
+        These passed the guardrail gate. <strong>Approve sends the order to Robinhood</strong> when
+        the bot is connected and armed (otherwise it only marks it approved). Reject discards it.
+        Nothing is sent without your Approve.
       </p>
 
       {err && <p style={{ fontSize: 13, color: RED, margin: '4px 2px' }}>{err}</p>}

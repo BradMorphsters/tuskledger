@@ -126,7 +126,7 @@ export default function AgentActivity() {
       </div>
 
       <p style={{ margin: '10px 4px 0', fontSize: 11, color: 'var(--text-secondary)' }}>
-        Streamed live over SSE. APPROVED orders are <em>not</em> placed — execution is a separate, human-armed step.
+        Streamed live over SSE. APPROVED here means an order passed the guardrails. It is placed only when you click Approve on it above.
       </p>
 
       <style>{`

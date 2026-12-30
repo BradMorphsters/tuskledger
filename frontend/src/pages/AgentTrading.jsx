@@ -118,8 +118,9 @@ export default function AgentTrading() {
         </button>
       </div>
       <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--text-secondary)', maxWidth: 760 }}>
-        Read-only oversight of the Robinhood Agentic account experiment. This page reports what the
-        autonomous loop did and which guardrails vetoed what — it never places trades. Informational, not advice.
+        Oversight of the Robinhood Agentic account. This page reports what the loop proposed and which
+        guardrails vetoed what. The only thing here that places a trade is your Approve on a waiting
+        order. Informational, not advice.
       </p>
 
       {/* Kill switch + halt banner */}

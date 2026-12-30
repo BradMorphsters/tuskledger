@@ -101,6 +101,60 @@ def sync(book: StopBook, snapshot: AccountState, log_rows: list, *, now: str) ->
     return StopBook(activated_at=activated, refs=refs), changed
 
 
+def add_for_logged_buys(book: StopBook, log_rows: list, log_positions: list, *, now: str
+                        ) -> tuple[StopBook, bool]:
+    """Give a name the bot has just bought its reference straight from the fill, instead of at
+    the next cycle. Returns ``(book, changed)``. Pure; needs no account read.
+
+    Only adds: a name gets a reference here when the rule is already running, our own log shows
+    it held, its latest buy filled (a real price, not an order still waiting) after the rule
+    started, and it has no reference yet (or only one from before a logged sale). The reference
+    is the average cost from the log, exactly what :func:`sync` would set at the next cycle.
+    Existing references are never moved and nothing is dropped."""
+    if not book.activated_at:
+        return book, False
+    refs = {k.upper(): dict(v) for k, v in (book.refs or {}).items()}
+    changed = False
+    for pos in log_positions or []:
+        t = str(pos.get("ticker") or "").upper()
+        try:
+            qty, cost = float(pos.get("qty") or 0), float(pos.get("avg_cost") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not t or qty <= 0 or cost <= 0:
+            continue
+        cur = refs.get(t)
+        if cur and not (_last_fill_ts(log_rows, t, "sell") > str(cur.get("set_at") or "")):
+            continue
+        last_buy = _last_fill_ts(log_rows, t, "buy")
+        if not (last_buy > str(book.activated_at)) or not _latest_buy_priced(log_rows, t):
+            continue
+        refs[t] = {"price": round(cost, 4), "set_at": now, "basis": BASIS_COST}
+        changed = True
+    return (StopBook(activated_at=book.activated_at, refs=refs), True) if changed else (book, False)
+
+
+def _latest_buy_priced(rows: list, ticker: str) -> bool:
+    """True when the most recent executed buy of ``ticker`` carries a real fill price. An order
+    that was accepted but hasn't filled is logged at price 0 until the fill is read back."""
+    t, best_ts, priced = ticker.upper(), "", False
+    for r in rows or []:
+        f = r.get("fill") or {}
+        if (str(f.get("ticker") or "").upper() != t or str(f.get("side") or "").lower() != "buy"
+                or r.get("status") != "executed"):
+            continue
+        try:
+            if float(f.get("qty") or 0) <= 0:
+                continue
+            px = float(f.get("price") or 0)
+        except (TypeError, ValueError):
+            continue
+        ts = str(f.get("ts") or r.get("ts") or "")
+        if ts >= best_ts:
+            best_ts, priced = ts, px > 0
+    return priced
+
+
 def stop_levels(book: StopBook, stop_pct: float) -> list[dict]:
     """``[{ticker, reference, stop_price, basis, set_at}]`` for display."""
     out = []

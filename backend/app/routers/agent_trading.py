@@ -182,6 +182,28 @@ def agent_trading_sleeve():
     }
 
 
+def _stops_for_new_buys() -> list[str]:
+    """After a fill: give anything the bot has just bought its stop reference now rather than at
+    the next cycle. Adds only; never moves or drops a reference. Returns the tickers added.
+    Best-effort — it must never break an approve or a reconcile."""
+    try:
+        if float(settings.AGENT_TRADING_ROTATION_STOP_PCT or 0.0) <= 0:
+            return []
+        from app.agent_trading.stops import add_for_logged_buys
+        import datetime as _dt
+        store = _stop_store()
+        book = store.load()
+        rows = log.load_rows(_path())
+        new_book, changed = add_for_logged_buys(
+            book, rows, log.positions(rows), now=_dt.datetime.now(_dt.timezone.utc).isoformat())
+        if not changed:
+            return []
+        store.save(new_book)
+        return sorted(set(new_book.refs) - {k.upper() for k in (book.refs or {})})
+    except Exception:  # noqa: BLE001
+        return []
+
+
 @router.get("/stops")
 def agent_trading_stops():
     """The rotation stop-loss levels as last saved: each held name's reference price and the
@@ -924,6 +946,8 @@ def agent_trading_approve_proposal(pid: str):
             "detail": ev_detail, "ticker": p.ticker})
     except Exception:  # noqa: BLE001
         pass
+    if res.ok:
+        _stops_for_new_buys()
     return {"ok": res.ok, "placed": res.ok, "executed": executed, "state": fstate,
             "status": res.status, "reason": res.reason, "fill": res.fill,
             "proposal": _proposal_dict(store.get(pid) or p)}
@@ -965,6 +989,7 @@ def agent_trading_order_status(pid: str):
         elif st.get("state") in _TERMINAL_UNFILLED:
             _emit_cancelled_event(p, oid, st["state"])
             _cancel_decision_fill(oid, state=st["state"])
+    _stops_for_new_buys()
     return {"ok": True, **st}
 
 
@@ -974,6 +999,7 @@ def agent_trading_reconcile():
     emitting a FILLED event for each confirmed fill. Read-only; the UI calls this on load so the
     timeline self-heals without a full cycle. Returns the orders whose state advanced."""
     updates = _reconcile_placed(_proposal_store())
+    _stops_for_new_buys()
     return {"ok": True, "reconciled": updates,
             "note": ("Robinhood not connected — nothing to reconcile." if not updates and _read_broker() is None
                      else f"{len(updates)} order(s) advanced.")}

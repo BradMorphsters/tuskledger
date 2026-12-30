@@ -171,7 +171,7 @@ def status(path: Path) -> dict[str, Any]:
     }
 
 
-def positions(rows: list[dict]) -> list[dict[str, Any]]:
+def positions(rows: list[dict], live_marks: dict[str, float] | None = None) -> list[dict[str, Any]]:
     """Reconstruct open positions from the fill stream (running qty + weighted cost).
 
     Cost basis is a simple share-weighted average of buys; sells reduce quantity at that
@@ -195,7 +195,12 @@ def positions(rows: list[dict]) -> list[dict[str, Any]]:
                 qty[t] = held - sell_q
                 cost[t] = cost.get(t, 0.0) - avg * sell_q
 
+    # The log only knows the price a name had when the bot last decided on it or traded it, which
+    # for a quiet holding is its own purchase price. Current prices, when the caller has them, win.
     marks = _marks(rows)
+    for t, px in (live_marks or {}).items():
+        if px and float(px) > 0:
+            marks[str(t).upper()] = float(px)
     out: list[dict[str, Any]] = []
     for t, q in qty.items():
         if q <= 1e-9:
@@ -218,9 +223,9 @@ def positions(rows: list[dict]) -> list[dict[str, Any]]:
     return out
 
 
-def summary(rows: list[dict]) -> dict[str, Any]:
+def summary(rows: list[dict], live_marks: dict[str, float] | None = None) -> dict[str, Any]:
     status_counts = Counter(r.get("status", "?") for r in rows)
-    pos = positions(rows)
+    pos = positions(rows, live_marks)
     buys = sum(float(f["notional"]) for f in _fills(rows) if f["side"].lower() == "buy")
     sells = sum(float(f["notional"]) for f in _fills(rows) if f["side"].lower() == "sell")
     mkt_value = sum(p["market_value"] for p in pos)

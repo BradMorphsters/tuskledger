@@ -6,6 +6,13 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
 
 ## [Unreleased]
 
+### Fixed — two display mistakes on Agent Trading
+- The Positions table and summary cards priced a holding at the price in the
+  bot's own log, which for a holding it hadn't traded since was the purchase
+  price, so the loss read too small. They now use current prices from the
+  Robinhood read when connected, and say so when they can't.
+- "Last run" showed "Invalid Date".
+
 ### Added — agent trading can run by itself, after checking it is safe to
 - **Automatic runs** (off until you set `AGENT_TRADING_AUTORUN=true`). The
   app runs a cycle each market morning at 10:00 Eastern, and checks every 30

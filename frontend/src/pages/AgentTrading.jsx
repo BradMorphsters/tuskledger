@@ -202,13 +202,16 @@ export default function AgentTrading() {
           </div>
           {summary.last_run && (
             <p style={{ margin: '-10px 0 22px', fontSize: 12, color: 'var(--text-secondary)' }}>
-              Last run {formatDate(summary.last_run)}
+              Last run {formatDate(String(summary.last_run).slice(0, 10))}
               {summary.last_rationale ? ` · latest: “${summary.last_rationale}”` : ''}
             </p>
           )}
 
           {/* Positions */}
           <Section icon={<Activity size={18} style={{ color: BLUE }} />} title="Positions">
+            {positions.length > 0 && summary.prices === 'log' && (
+              <Muted>Robinhood isn't connected, so these prices are the ones the bot last logged, not today's.</Muted>
+            )}
             {positions.length === 0
               ? <Muted>No open positions.</Muted>
               : (

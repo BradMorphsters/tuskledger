@@ -92,11 +92,40 @@ def agent_trading_status():
     return s
 
 
+_LIVE_MARKS: dict = {"at": 0.0, "prices": {}}
+_LIVE_MARKS_TTL = 60.0   # seconds; the page asks for summary and positions together
+
+
+def _live_marks() -> dict[str, float]:
+    """Current prices of the sleeve's holdings from the broker read, or {} when Tusk Ledger isn't
+    connected or the read fails. Display only: the decision log's own marks are the price a name
+    had when the bot last traded or decided on it, so a quiet holding showed at its cost."""
+    from app.agent_trading.brokers import MODE_READ_ONLY
+    from app.agent_trading.robinhood_agent import connection_status, make_broker
+    now = time.time()
+    if now - _LIVE_MARKS["at"] < _LIVE_MARKS_TTL:
+        return dict(_LIVE_MARKS["prices"])
+    prices: dict[str, float] = {}
+    try:
+        store = _agent_store()
+        if connection_status(store)["connected"]:
+            snap = make_broker(store, mode=MODE_READ_ONLY).snapshot()
+            if not snap.issues:
+                prices = {str(t).upper(): float(px) for t, px in (snap.prices or {}).items()
+                          if px and float(px) > 0}
+    except Exception:  # noqa: BLE001 — a display nicety; fall back to the log's marks
+        prices = {}
+    _LIVE_MARKS.update(at=now, prices=prices)
+    return dict(prices)
+
+
 @router.get("/summary")
 def agent_trading_summary():
     rows = log.load_rows(_path())
-    out = log.summary(rows)
+    marks = _live_marks()
+    out = log.summary(rows, marks)
     out.update(_run_state())
+    out["prices"] = "live" if marks else "log"
     out["kill_switch_url"] = ROBINHOOD_KILL_URL
     return out
 
@@ -104,7 +133,8 @@ def agent_trading_summary():
 @router.get("/positions")
 def agent_trading_positions():
     rows = log.load_rows(_path())
-    return {"positions": log.positions(rows)}
+    marks = _live_marks()
+    return {"positions": log.positions(rows, marks), "prices": "live" if marks else "log"}
 
 
 @router.get("/sleeve")

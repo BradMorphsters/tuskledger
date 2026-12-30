@@ -29,9 +29,22 @@ export const setItem = (key: string, value: string) =>
     await SecureStore.deleteItemAsync(key); // an entry from before OPTIONS
   });
 
-export const deleteItem = (key: string) =>
+/**
+ * For what only ever happens with the phone in the owner's hand: readable
+ * only while it is unlocked, and never part of a backup or a new phone.
+ */
+export const PRIVATE: SecureStore.SecureStoreOptions = {
+  keychainService: 'tuskledger-private',
+  keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+};
+
+export const setPrivateItem = (key: string, value: string) =>
+  inTurn(() => SecureStore.setItemAsync(key, value, PRIVATE));
+export const getPrivateItem = (key: string) => inTurn(() => SecureStore.getItemAsync(key, PRIVATE));
+
+export const deleteItem = (key: string, options = OPTIONS) =>
   inTurn(async () => {
-    await SecureStore.deleteItemAsync(key, OPTIONS);
+    await SecureStore.deleteItemAsync(key, options);
     await SecureStore.deleteItemAsync(key);
   });
 

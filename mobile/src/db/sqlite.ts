@@ -276,6 +276,8 @@ export async function resetMirror(): Promise<void> {
   // First, and in memory only, so that a failing database can't keep them.
   forgetChat();
   forgetViews();
+  const { clearTrading } = await import('../trading/store');
+  clearTrading();
   const db = await getDb();
   await db.execAsync(`
     DELETE FROM accounts;

@@ -36,9 +36,12 @@ export class AuthError extends Error {
 }
 
 export class NetworkError extends Error {
-  constructor(message: string) {
+  /** The request had left the phone, so the laptop may have acted on it. */
+  readonly maybeSent: boolean;
+  constructor(message: string, maybeSent = false) {
     super(message);
     this.name = 'NetworkError';
+    this.maybeSent = maybeSent;
   }
 }
 
@@ -72,7 +75,7 @@ export async function pairClaim(
   return (await res.json()) as PairClaimResponse;
 }
 
-async function authedFetch(
+export async function authedFetch(
   path: string,
   init: RequestInit & { timeoutMs?: number } = {},
 ): Promise<Response> {
@@ -105,7 +108,7 @@ async function authedFetch(
     });
   } catch (e) {
     forgetRoute();
-    throw new NetworkError("Can't reach the laptop right now.");
+    throw new NetworkError("Can't reach the laptop right now.", true);
   }
   if (res.status === 401) {
     throw new AuthError('Device token rejected. Re-pair this phone.');

@@ -20,7 +20,8 @@ import { syncNow } from './manager';
 import { loadPairedHost, loadToken } from './storage';
 
 const TASK = 'tuskledger-refresh';
-const INTERVAL_MINUTES = 3 * 60;
+/** An order lapses after two hours, so ask often; iOS still decides. */
+const INTERVAL_MINUTES = 30;
 
 function native() {
   if (!requireOptionalNativeModule('ExpoBackgroundTask') || !requireOptionalNativeModule('ExpoTaskManager')) {
@@ -58,7 +59,14 @@ export function defineRefreshTask(): void {
 export async function setBackgroundRefresh(on: boolean): Promise<void> {
   try {
     const n = native();
-    if (!n || (await n.tasks.isTaskRegisteredAsync(TASK)) === on) return;
+    if (!n) return;
+    const registered = await n.tasks.isTaskRegisteredAsync(TASK);
+    if (on && registered) {
+      // Registered by an older version, with its longer interval?
+      const now = await n.tasks.getTaskOptionsAsync<{ minimumInterval?: number }>(TASK);
+      if (now?.minimumInterval === INTERVAL_MINUTES) return;
+    }
+    if (!on && !registered) return;
     if (on) await n.background.registerTaskAsync(TASK, { minimumInterval: INTERVAL_MINUTES });
     else await n.background.unregisterTaskAsync(TASK);
   } catch (e) {

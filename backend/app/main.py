@@ -51,6 +51,7 @@ from app.routers import (
     chat,
     view,
     mobile,
+    mobile_trading,
     research,
     signals,
     integrations,
@@ -636,6 +637,9 @@ app.include_router(view.router)
 # endpoint inside picks the right gate (require_auth for laptop-side
 # pairing/management, require_device_token for the phone's data calls).
 app.include_router(mobile.router)
+# The bot's orders on the phone. Same device-token gate, plus a signature on
+# every Approve or Reject (services/phone_approvals.py).
+app.include_router(mobile_trading.router)
 
 # All data-bearing routers require an authenticated session with MFA verified.
 protected = [Depends(require_auth)]
@@ -686,6 +690,7 @@ app.include_router(edgar.router, dependencies=protected)
 # require_real_auth: its state is live in demo mode too, so a demo cookie
 # must not stand in for a login.
 app.include_router(agent_trading.router, dependencies=[Depends(require_real_auth)])
+app.include_router(mobile_trading.laptop_router, dependencies=[Depends(require_real_auth)])
 # Curated AI chat — pre-built prompts answered with pre-computed numbers
 # + local Ollama narration. Same protection as data routers since the
 # bundles read transactions, snapshots, and account balances.

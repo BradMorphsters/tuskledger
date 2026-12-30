@@ -32,6 +32,7 @@ class World:
                                      prices={"AAA": 10.0}, equity_peak=0.0)
         self.stops = StopBook(activated_at=NOW, refs={"AAA": {"price": 10.0, "set_at": NOW, "basis": "start"}})
         self.notes = []
+        self.phoned = 0
         self.store = ar.AutorunStore(tmp_path / "autorun.json")
 
     def _cycle(self):
@@ -48,13 +49,17 @@ class World:
             load_entities=lambda: self.entities, load_prices=lambda: self.prices,
             run_cycle=self._cycle, read_snapshot=lambda: self.snapshot,
             load_stops=lambda: self.stops, stop_pct=0.08,
-            notify=lambda title, body: self.notes.append((title, body)))
+            notify=lambda title, body: self.notes.append((title, body)),
+            order_waiting=self._phone)
+
+    def _phone(self):
+        self.phoned += 1
 
 
 def test_ready_run_with_nothing_to_do(tmp_path):
     w = World(tmp_path)
     row = ar.run_once("scheduled", w.env, w.store)
-    assert row["outcome"] == "nothing" and w.cycles == 1 and w.notes == []
+    assert row["outcome"] == "nothing" and w.cycles == 1 and w.notes == [] and w.phoned == 0
     assert w.store.load().runs[-1]["trigger"] == "scheduled"
 
 
@@ -64,6 +69,7 @@ def test_orders_waiting_send_one_alert(tmp_path):
     row = ar.run_once("scheduled", w.env, w.store)
     assert row["outcome"] == "queued" and row["queued"] == 1
     assert len(w.notes) == 1 and "sell AAA" in w.notes[0][1] and "approve" in w.notes[0][0]
+    assert w.phoned == 1
 
 
 def test_blocking_checks_skip_without_running_a_cycle(tmp_path):

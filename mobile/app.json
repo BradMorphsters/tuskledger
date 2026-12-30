@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tusk Ledger",
     "slug": "tuskledger-mobile",
-    "version": "0.6.1",
+    "version": "0.7.1",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "scheme": "tuskledger",
@@ -13,11 +13,11 @@
     "ios": {
       "bundleIdentifier": "com.tuskledger.mobile",
       "supportsTablet": true,
-      "buildNumber": "10",
+      "buildNumber": "12",
       "appleTeamId": "MB9R3Y3KSW",
       "infoPlist": {
-        "NSCameraUsageDescription": "Tusk Ledger uses the camera to scan the pairing QR code shown on your laptop.",
-        "NSFaceIDUsageDescription": "Tusk Ledger uses Face ID to unlock the app and keep your finances private.",
+        "NSCameraUsageDescription": "Tusk Ledger uses the camera to scan the QR codes shown on your laptop.",
+        "NSFaceIDUsageDescription": "Tusk Ledger uses Face ID to unlock the app and to confirm it is you when you approve an order.",
         "NSLocalNetworkUsageDescription": "Tusk Ledger connects to your laptop on the same Wi-Fi to fetch your finances. Your data stays on your own devices.",
         "NSBonjourServices": [
           "_tuskledger._tcp"
@@ -58,7 +58,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Tusk Ledger uses the camera to scan the pairing QR code shown on your laptop."
+          "cameraPermission": "Tusk Ledger uses the camera to scan the QR codes shown on your laptop."
         }
       ],
       [
@@ -73,7 +73,7 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Tusk Ledger uses Face ID to unlock the app and keep your finances private."
+          "faceIDPermission": "Tusk Ledger uses Face ID to unlock the app and to confirm it is you when you approve an order."
         }
       ],
       "./plugins/withoutPushEntitlement"

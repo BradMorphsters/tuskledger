@@ -6,6 +6,25 @@ breaking schema/API changes, minor for new features, patch for bug fixes.
 
 ## [Unreleased]
 
+### Added — approve the trading bot's orders from the phone
+- **A Trading tab in the phone app**, with a badge while an order waits. It
+  shows the orders waiting for you with the reason and the time left, the last
+  week's orders, and what the bot holds. Tap a row for its details. Approve and
+  Reject do what they do on the laptop. Phone app 0.7.1; needs a new build.
+- **Off until you allow it.** Agent Trading on the laptop has a new card,
+  "Approve from your phone". It shows a code for the phone to scan. The key in
+  it never crosses the network, and every Approve or Reject is signed with it,
+  so the pairing token alone can't place an order. Approve also asks for Face
+  ID or the passcode.
+- An order can be approved once, wherever you tap. If the phone loses the
+  laptop's answer it looks the order up and never sends the approval twice.
+- A phone alert when an order is waiting. iOS decides when a closed app may
+  check, so it can come late; the laptop's own notification is unchanged.
+- **Alert my iPhone when an order waits** (same card, off until you turn it
+  on): when an automatic run queues an order, the Mac adds a reminder due a
+  minute later to a "Tusk Ledger" list, and iCloud brings it to the phone. It
+  works with the app closed and names no stock or amount.
+
 ### Fixed — the app stopped answering for minutes after a restart
 - With an Agent Trading page open, a backend restart waited for that page's
   live activity feed to end, up to 10 minutes, and nothing answered until it

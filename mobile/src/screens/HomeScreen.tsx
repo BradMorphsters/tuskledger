@@ -55,6 +55,8 @@ export default function HomeScreen() {
           return links.spending();
         case 'wealth':
           return links.wealth();
+        case 'trading':
+          return links.trading();
         case 'transaction':
           transactionById(target.id).then(setTx, () => {});
       }

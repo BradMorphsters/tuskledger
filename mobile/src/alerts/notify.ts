@@ -74,6 +74,31 @@ export async function requestPermission(): Promise<boolean> {
   }
 }
 
+/**
+ * Call `open` with the alert's kind when the owner taps one, including the
+ * tap that launched the app. Returns a stop function.
+ */
+export function onAlertTap(open: (kind: string) => void): () => void {
+  let stopped = false;
+  let sub: { remove(): void } | null = null;
+  load().then((m) => {
+    if (!m || stopped) return;
+    const handle = (r: { notification: { request: { content: { data?: Record<string, unknown> | null } } } }) => {
+      // Or the next unlock, which mounts the screens again, would reopen it.
+      m.clearLastNotificationResponse();
+      const kind = r.notification.request.content.data?.kind;
+      if (typeof kind === 'string') open(kind);
+    };
+    const first = m.getLastNotificationResponse();
+    if (first) handle(first);
+    sub = m.addNotificationResponseReceivedListener(handle);
+  }).catch(() => {});
+  return () => {
+    stopped = true;
+    sub?.remove();
+  };
+}
+
 /** Present a local notification now. Resolves true when scheduled. */
 export async function presentNow(title: string, body: string, data?: Record<string, unknown>): Promise<boolean> {
   const m = await load();

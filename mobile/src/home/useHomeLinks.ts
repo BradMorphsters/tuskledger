@@ -13,6 +13,7 @@ export interface HomeLinks {
   transactions(): void;
   account(accountId: number): void;
   category(category: string): void;
+  trading(): void;
 }
 
 export function useHomeLinks(): HomeLinks {
@@ -24,7 +25,7 @@ export function useHomeLinks(): HomeLinks {
     };
     // The tab may still have a page open from earlier. Close it, or a card
     // that says "Opens Spending" would land on some merchant.
-    const tab = (name: 'SpendingTab' | 'WealthTab') => {
+    const tab = (name: 'SpendingTab' | 'WealthTab' | 'TradingTab') => {
       const tabs = nav.getParent();
       const stack = tabs?.getState().routes.find((r) => r.name === name)?.state;
       nav.navigate(name);
@@ -42,6 +43,7 @@ export function useHomeLinks(): HomeLinks {
       transactions: () => once(() => nav.push('Transactions')),
       account: (accountId) => once(() => nav.push('Transactions', { accountId })),
       category: (category) => once(() => nav.push('Category', { category })),
+      trading: () => once(() => tab('TradingTab')),
     };
   }, [nav]);
 }

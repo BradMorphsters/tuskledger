@@ -49,6 +49,7 @@ export const THRESHOLDS = {
 } as const;
 
 export type AttentionKind =
+  | 'order-waiting'
   | 'bill-overdue'
   | 'bill-due'
   | 'category-over'
@@ -64,7 +65,8 @@ export type AttentionTarget =
   | { to: 'category'; category: string }
   | { to: 'transaction'; id: number }
   | { to: 'spending' }
-  | { to: 'wealth' };
+  | { to: 'wealth' }
+  | { to: 'trading' };
 
 export interface AttentionItem {
   /** Stable for the same underlying event; usable as a React key. */
@@ -119,6 +121,8 @@ export interface AttentionInput {
   /** When the phone itself last synced. */
   lastSyncedAt: string | null;
   charges: AttentionCharge[];
+  /** The trading bot's orders that can still be approved. */
+  orders?: { id: string; terms: string }[];
 }
 
 const DAY_MS = 86_400_000;
@@ -182,6 +186,20 @@ function median(values: number[]): number {
 }
 
 // ── One function per rule, each returning its rows already in order ──
+
+function orderItems(orders: NonNullable<AttentionInput['orders']>): AttentionItem[] {
+  if (orders.length === 0) return [];
+  return [
+    {
+      id: `orders:${orders.map((o) => o.id).join(',')}`,
+      kind: 'order-waiting',
+      severity: 'urgent',
+      title: orders.length === 1 ? 'An order needs your approval' : `${orders.length} orders need your approval`,
+      detail: orders.map((o) => o.terms).join(' · '),
+      target: { to: 'trading' },
+    },
+  ];
+}
 
 function billItems(bills: AttentionBill[], now: Date): AttentionItem[] {
   const seen = new Set<string>();
@@ -386,6 +404,7 @@ export function buildAttention(input: AttentionInput, now: Date): AttentionItem[
       : null;
   const budgetPace = budget ? budgetPaceItems(budget, now) : [];
   return [
+    ...orderItems(input.orders ?? []), // they run out within two hours
     ...billItems(input.bills, now), // overdue first, then by due date
     ...(budget ? categoryItems(budget) : []),
     ...budgetPace,

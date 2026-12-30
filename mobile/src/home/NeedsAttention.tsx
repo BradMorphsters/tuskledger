@@ -9,6 +9,7 @@ import MaskedText from '../components/MaskedText';
 import SectionHeader from '../components/SectionHeader';
 import type { HomeData } from '../db/homeQueries';
 import { useMask } from '../privacy';
+import { useTradingStore, waitingNow } from '../trading/store';
 import { useSyncStore } from '../sync/manager';
 import {
   formatDate,
@@ -37,6 +38,7 @@ interface Props {
 
 function NeedsAttention({ data, onOpen }: Props) {
   const lastSyncedAt = useSyncStore((s) => s.lastSyncedAt);
+  const trading = useTradingStore();
   const [expanded, setExpanded] = useState(false);
   const items = useMemo(
     () =>
@@ -48,10 +50,11 @@ function NeedsAttention({ data, onOpen }: Props) {
           accounts: data.accounts,
           charges: data.charges,
           lastSyncedAt,
+          orders: waitingNow(trading),
         },
         data.now,
       ),
-    [data, lastSyncedAt],
+    [data, lastSyncedAt, trading],
   );
   const shown = expanded ? items : items.slice(0, ATTENTION_ROWS);
 

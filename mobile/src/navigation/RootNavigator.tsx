@@ -1,5 +1,5 @@
 /**
- * Four tabs, one JS stack each. Rendered by App.tsx inside the LockGate
+ * Five tabs, one JS stack each. Rendered by App.tsx inside the LockGate
  * and NavigationContainer. Route params are documented in ./types.ts.
  *
  * JS stack, not native-stack, because App.tsx turns native screens off.
@@ -10,6 +10,7 @@ import { createContext, useContext, type ComponentType } from 'react';
 import { StyleSheet } from 'react-native';
 import TabIcon, { type TabIconName } from '../components/TabIcon';
 import { haptic } from '../haptics';
+import AgentTradingScreen from '../screens/AgentTradingScreen';
 import AskScreen from '../screens/AskScreen';
 import CashFlowScreen from '../screens/CashFlowScreen';
 import CategoryScreen from '../screens/CategoryScreen';
@@ -31,12 +32,15 @@ import TaxWatchScreen from '../screens/TaxWatchScreen';
 import TransactionsScreen from '../screens/TransactionsScreen';
 import WealthScreen from '../screens/WealthScreen';
 import { useTheme } from '../theme';
+import { summaryLine } from '../trading/logic';
+import { useTradingStore, waitingNow } from '../trading/store';
 import type {
   AskStackParamList,
   HomeStackParamList,
   RootTabParamList,
   SharedStackParamList,
   SpendingStackParamList,
+  TradingStackParamList,
   WealthStackParamList,
 } from './types';
 
@@ -44,6 +48,7 @@ const Tab = createBottomTabNavigator<RootTabParamList>();
 const HomeStack = createStackNavigator<HomeStackParamList>();
 const SpendingStack = createStackNavigator<SpendingStackParamList>();
 const WealthStack = createStackNavigator<WealthStackParamList>();
+const TradingStack = createStackNavigator<TradingStackParamList>();
 const AskStack = createStackNavigator<AskStackParamList>();
 
 const UnpairedContext = createContext<() => void>(() => {});
@@ -113,6 +118,15 @@ function WealthTab() {
   );
 }
 
+function TradingTab() {
+  return (
+    <TradingStack.Navigator {...STACK_PROPS}>
+      <TradingStack.Screen name="AgentTrading" component={AgentTradingScreen} />
+      {SHARED_ROUTES.map((r) => <TradingStack.Screen key={r.name} {...r} />)}
+    </TradingStack.Navigator>
+  );
+}
+
 function AskTab() {
   return (
     <AskStack.Navigator {...STACK_PROPS}>
@@ -131,6 +145,7 @@ function tabOptions(label: string, icon: TabIconName) {
 
 export default function RootNavigator({ onUnpaired }: { onUnpaired: () => void }) {
   const { colors } = useTheme();
+  const orders = useTradingStore((s) => waitingNow(s).length);
   return (
     <UnpairedContext.Provider value={onUnpaired}>
       <Tab.Navigator
@@ -155,6 +170,16 @@ export default function RootNavigator({ onUnpaired }: { onUnpaired: () => void }
         <Tab.Screen name="HomeTab" component={HomeTab} options={tabOptions('Home', 'home')} />
         <Tab.Screen name="SpendingTab" component={SpendingTab} options={tabOptions('Spending', 'spending')} />
         <Tab.Screen name="WealthTab" component={WealthTab} options={tabOptions('Wealth', 'wealth')} />
+        <Tab.Screen
+          name="TradingTab"
+          component={TradingTab}
+          options={{
+            ...tabOptions('Trading', 'trading'),
+            tabBarBadge: orders || undefined,
+            tabBarBadgeStyle: { backgroundColor: colors.expense },
+            tabBarAccessibilityLabel: `Trading. ${summaryLine(orders)}`,
+          }}
+        />
         <Tab.Screen name="AskTab" component={AskTab} options={tabOptions('Ask', 'ask')} />
       </Tab.Navigator>
     </UnpairedContext.Provider>

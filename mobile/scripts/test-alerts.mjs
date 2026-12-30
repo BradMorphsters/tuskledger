@@ -12,7 +12,7 @@ registerHooks({
   resolve: (spec, ctx, next) =>
     next(/^\.\.?\//.test(spec) && !/\.\w+$/.test(spec) ? `${spec}.ts` : spec, ctx),
 });
-const { buildAlerts, dedupeAlerts } = await import('../src/alerts/rules.ts');
+const { buildAlerts, dedupeAlerts, orderAlerts } = await import('../src/alerts/rules.ts');
 const { billPayment } = await import('../src/docs/logic.ts');
 
 let failures = 0;
@@ -173,6 +173,8 @@ eq('recent keys kept', Object.keys(d4.fired).length, Object.keys(d3.fired).lengt
       export const usePrivacyStore = { getState: () => ({ hideAmounts: t.ready ? !!t.hide : true }) };`,
     './notify': `export const presentNow = async (title, body, data) => {
       const t = globalThis.__alertTest; t.sent.push(title); t.last = { title, body, data }; return true; };`,
+    '../trading/store': `const t = globalThis.__alertTest; export const refreshTrading = async () => { t.asked = (t.asked ?? 0) + 1; };
+      export const useTradingStore = { getState: () => ({}) }; export const waitingNow = () => t.orders ?? [];`,
   };
   registerHooks({
     resolve: (spec, ctx, next) => (ctx.parentURL?.endsWith('/scheduler.ts') && stub[spec]
@@ -207,6 +209,26 @@ eq('recent keys kept', Object.keys(d4.fired).length, Object.keys(d3.fired).lengt
   await runAlertsAfterSync();
   globalThis.setTimeout = realTimeout;
   eq('a fetch that hangs delays alerts, but only so long', [t.sent.length, waits[0] <= 15000].join(), '1,true');
+}
+
+// ---- the trading bot's orders
+{
+  const orders = [{ id: 'o1', terms: 'Buy 10 shares of ZZZQ, at most $2.50 each' }];
+  eq('order: says what it is', orderAlerts(orders, false)[0].body, orders[0].terms);
+  const hidden = orderAlerts(orders, true)[0];
+  eq('order, hidden: neither the stock nor a figure', /ZZZQ|\d/.test(hidden.title + hidden.body), false);
+
+  const t = globalThis.__alertTest;
+  const { runAlertsAfterSync } = await import('../src/alerts/scheduler.ts');
+  Object.assign(t, { meta: {}, orders, hide: false, docs: () => new Promise(() => {}) });
+  t.sent.length = 0;
+  await runAlertsAfterSync();
+  eq('order: nothing while its switch is off, and the laptop is not asked', [t.sent.length, t.asked ?? 0].join(), '0,0');
+  t.meta.order_alerts_enabled = 'on';
+  await runAlertsAfterSync();
+  await runAlertsAfterSync();
+  eq('order: with only its own switch on, announced once, without waiting for documents', t.sent.join(), 'An order needs your approval');
+  eq('order: what a tap opens', t.last.data.kind, 'order-waiting');
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);

@@ -9,6 +9,7 @@ const t = (globalThis.__keychainTest = { items: new Map(), log: [] });
 const stub = `const t = globalThis.__keychainTest;
   const at = (k, o) => (o?.keychainService ?? 'app') + '/' + k;
   export const AFTER_FIRST_UNLOCK = 0;
+  export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 1;
   export const getItemAsync = async (k, o) => t.items.get(at(k, o)) ?? null;
   export const setItemAsync = async (k, v, o) => { if (t.full) throw new Error('no'); t.log.push('set'); t.items.set(at(k, o), v); };
   export const deleteItemAsync = async (k, o) => { t.log.push('delete'); t.items.delete(at(k, o)); };`;

@@ -46,7 +46,7 @@ import { clearSnapshot, publishSnapshot } from '../widget/snapshot';
 import { clearInsights } from '../insights/store';
 import { wantFreshDocs } from '../docs/store';
 import { clearFlags, flushFlags, useFlagsStore } from '../ask/flags';
-import { alertsEnabled, clearAlertLedger, setAlertsEnabled } from '../alerts/scheduler';
+import { alertsEnabled, clearAlertLedger, orderAlertsEnabled, setAlertsEnabled, setOrderAlertsEnabled } from '../alerts/scheduler';
 import { notificationsAvailable, permissionStatus, requestPermission } from '../alerts/notify';
 import {
   formatRelative,
@@ -87,6 +87,7 @@ export default function SettingsScreen({ onUnpaired }: Props) {
   const flagsPending = useFlagsStore((s) => s.pending);
   const flagsSent = useFlagsStore((s) => s.sent);
   const [alertsOn, setAlertsOn] = useState<boolean>(false);
+  const [ordersOn, setOrdersOn] = useState<boolean>(false);
   const [alertsSupported, setAlertsSupported] = useState<boolean>(true);
   const [alertsDenied, setAlertsDenied] = useState<boolean>(false);
 
@@ -96,13 +97,15 @@ export default function SettingsScreen({ onUnpaired }: Props) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [on, available, perm] = await Promise.all([
+      const [on, orders, available, perm] = await Promise.all([
         alertsEnabled(),
+        orderAlertsEnabled(),
         notificationsAvailable(),
         permissionStatus(),
       ]);
       if (cancelled) return;
       setAlertsOn(on);
+      setOrdersOn(orders);
       setAlertsSupported(available);
       setAlertsDenied(perm === 'denied');
     })();
@@ -111,23 +114,23 @@ export default function SettingsScreen({ onUnpaired }: Props) {
     };
   }, []);
 
-  async function handleToggleAlerts(on: boolean) {
+  async function handleToggleAlerts(on: boolean, set = setAlertsOn, save = setAlertsEnabled) {
     if (on) {
       const granted = await requestPermission();
       if (!granted) {
         setAlertsDenied(true);
-        setAlertsOn(false);
-        await setAlertsEnabled(false);
+        set(false);
+        await save(false);
         Alert.alert(
           'Notifications are off',
-          'Allow notifications for Tusk Ledger in iOS Settings to get bill and budget alerts.',
+          'Allow notifications for Tusk Ledger in iOS Settings to get alerts.',
         );
         return;
       }
       setAlertsDenied(false);
     }
-    setAlertsOn(on);
-    await setAlertsEnabled(on);
+    set(on);
+    await save(on);
   }
 
   // One effect, one manifest fetch. The previous version split this
@@ -366,10 +369,23 @@ export default function SettingsScreen({ onUnpaired }: Props) {
           control={
             <Switch
               value={alertsOn}
-              onValueChange={alertsSupported ? handleToggleAlerts : undefined}
+              onValueChange={alertsSupported ? (on) => handleToggleAlerts(on) : undefined}
               disabled={!alertsSupported}
               trackColor={{ true: colors.accent }}
               accessibilityLabel="Bill and budget alerts"
+            />
+          }
+        />
+        <Row
+          label="Orders to approve"
+          control={
+            <Switch
+              value={ordersOn}
+              onValueChange={alertsSupported
+                ? (on) => handleToggleAlerts(on, setOrdersOn, setOrderAlertsEnabled) : undefined}
+              disabled={!alertsSupported}
+              trackColor={{ true: colors.accent }}
+              accessibilityLabel="Orders to approve"
             />
           }
         />
@@ -379,7 +395,7 @@ export default function SettingsScreen({ onUnpaired }: Props) {
           ? 'Not available in this build.'
           : alertsDenied
             ? 'Notifications are blocked in iOS Settings for Tusk Ledger.'
-            : 'Bills due tomorrow, budgets past 80% or 100%, spending above your usual pace, unusually large charges, possible price hikes, and the Sunday week-in-review. Decided on this phone after each sync, including the ones iOS allows in the background. Nothing is sent to a server.'}
+            : 'Bills due tomorrow, budgets past 80% or 100%, spending above your usual pace, unusually large charges, possible price hikes, and the Sunday week-in-review. Orders the trading bot is waiting on. Decided on this phone after each sync. With the app closed, iOS chooses when to sync, so an alert can come late or not at all. Nothing is sent to a server.'}
       </Text>
 
       {/* ── Ask Tusk review log ─────────────────────────────────── */}
@@ -400,16 +416,17 @@ export default function SettingsScreen({ onUnpaired }: Props) {
         <View style={styles.readonlyHeader}>
           <Text style={styles.readonlyIcon}>👁️</Text>
           <View style={{ flex: 1 }}>
-            <Text style={type.h2}>This phone is read-only</Text>
+            <Text style={type.h2}>This phone only reads your data</Text>
             <Text style={[type.small, { marginTop: 2, color: colors.accent }]}>
               On · by design
             </Text>
           </View>
         </View>
         <Text style={[type.small, { marginTop: space(3) }]}>
-          Tusk Ledger on your phone never writes back to the laptop. Edits,
-          categorization, budgets — all that lives on the laptop. The phone
-          is a fast read of the same data.
+          Edits, categorization, budgets — all that lives on the laptop. The
+          phone is a fast read of the same data. The one exception is
+          approving the trading bot's orders, which you turn on yourself from
+          the laptop and confirm with Face ID each time.
         </Text>
       </Card>
 

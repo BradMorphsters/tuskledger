@@ -9,8 +9,10 @@ transactions, syncs deltas from the laptop in the background, and
 renders everything from local storage — so the app feels instant and
 keeps working when the Wi-Fi drops or the laptop is asleep.
 
-By design, the phone is **read-only**. Edits, categorization, budgets
-— that all stays on the laptop. The phone is a window, not a workshop.
+By design, the phone is **read-only** for your finances. Edits,
+categorization, budgets — that all stays on the laptop. The one thing it can
+do is answer the trading bot's orders, once you allow it (see
+[Agent trading](#agent-trading)).
 
 ---
 
@@ -226,6 +228,38 @@ speech to text, and Ask questions outside `src/ask/intent.ts`.
 
 ---
 
+## Agent trading
+
+The **Trading** tab shows the bot's orders waiting for an answer, the
+last week's, and what the bot holds. Approve and Reject work like the ones on
+the laptop's Agent Trading page, and run the same code there. Nothing is
+mirrored or queued: the page asks the laptop each time, and without the laptop
+there are no buttons.
+
+**Turning it on.** Being paired is enough to see orders, not to answer them.
+On the laptop: Agent Trading → "Approve from your phone" → Allow. On the phone:
+Scan code. Stop on the same card takes the permission back, and so does
+unpairing on either side.
+
+**Why a second secret.** The pairing token crosses the home Wi-Fi unencrypted
+on every request, so it must not be enough to spend money. The code on the
+laptop's screen holds a key that the camera reads and the network never
+carries. Each decision is signed with it (`src/trading/sign.ts` and
+`backend/app/services/phone_approvals.py`; change them together) over the
+action, the order, the exact line shown on the phone, and a one-time challenge
+that lasts two minutes. A copied request can't be replayed, or changed into
+another order.
+
+- Approve also asks for Face ID or the passcode. A phone without a passcode
+  can't approve.
+- A proposal older than two hours can't be approved.
+- When an answer gets lost, the phone looks the order up and never sends the
+  approval again. If it still can't tell, it says to check Robinhood.
+- The key is readable only while the phone is unlocked and never leaves this
+  phone, so a new phone needs a new code.
+
+---
+
 ## How sync actually works
 
 - **Cursor:** the phone stores `server_time` from the previous
@@ -269,7 +303,7 @@ speech to text, and Ask questions outside `src/ask/intent.ts`.
   away or changes meaning.
 
 - **In the background:** while paired, the phone asks iOS for a refresh at
-  most every 3 hours (`src/sync/background.ts`): find the laptop, sync, then
+  most every 30 minutes (`src/sync/background.ts`): find the laptop, sync, then
   the alerts and the widget. iOS picks the moment, often overnight on a
   charger, and may skip days for an app that is rarely opened. It works only
   where the laptop can be reached. The switch is iOS Settings → Tusk Ledger →
@@ -279,7 +313,7 @@ speech to text, and Ask questions outside `src/ask/intent.ts`.
 
 ## Tabs and pages
 
-Four tabs, each with its own stack (`src/navigation/`):
+Five tabs, each with its own stack (`src/navigation/`):
 
 - **Home** — net worth, Needs attention, this month, the weekly digest,
   upcoming bills, budgets, spending pace, recent activity, and safe-to-spend
@@ -288,6 +322,8 @@ Four tabs, each with its own stack (`src/navigation/`):
   budget, six months of bars, top merchants, latest transactions.
 - **Wealth** — net worth / assets / liabilities over time, own against owe,
   every account, investments, debt. Opens **Investments** for all holdings.
+- **Trading** — the bot's orders and holdings (see
+  [Agent trading](#agent-trading)). A badge counts the orders waiting.
 - **Ask** — Ask Tusk (see below).
 
 Pushed on top of any tab, so back returns to where you were:
@@ -358,6 +394,11 @@ Closed accounts keep their history but count in no total.
   seen it paid), budget line past 80% / 100%, spending above the usual pace
   (Home's rule, once a month), unusually large
   charge, possible price hike, and the Sunday "week in review is ready".
+  "Orders to approve" is a separate switch, turned on when you allow the phone
+  to approve: one alert per waiting order, and tapping it opens the order. With
+  the app closed it depends on iOS's background refresh, so it can come late or
+  not at all. The laptop's Agent Trading page has a dependable one that goes
+  through Reminders and iCloud (`backend/app/agent_trading/phone_alert.py`).
   A fired-key ledger in `meta` means each event notifies once; at most
   four banners per sync. Nothing is sent to any server — no APNs, no
   device token leaves the phone.
@@ -462,7 +503,8 @@ the synthetic data and re-pulls your real finances.
 - Server push (APNs). Alerts are local notifications computed on the
   phone at sync time — see "Intelligence on the phone" above.
 - Apple Watch complications.
-- Two-way sync. Phone is read-only by design.
+- Two-way sync. Apart from answering the bot's orders, the phone is read-only
+  by design.
 - Plaid Link from the phone. Adding accounts stays on the laptop.
 - Native screens optimization. Currently disabled via
   `enableScreens(false)` in `App.tsx` to dodge a react-native-screens
@@ -484,7 +526,7 @@ mobile/
     ├── haptics.ts                # expo-haptics wrapper (no-op if absent)
     ├── navigation/
     │   ├── types.ts              # route names, params, typed hooks
-    │   └── RootNavigator.tsx     # four tabs, one JS stack each
+    │   └── RootNavigator.tsx     # five tabs, one JS stack each
     ├── charts/                   # LineChart, DonutChart, BarChart, Spark (svg)
     ├── privacy/
     │   ├── policy.ts             # lock rules + masking (pure, tested)
@@ -509,6 +551,7 @@ mobile/
     │   └── MoreLinks.tsx         # the "More" rows
     ├── recurring/ cashflow/ paychecks/   # pages under Spending → More
     ├── planning/ investing/              # pages under Wealth → More
+    ├── trading/                  # the bot's orders: key, signature, sheet, store
     ├── insights/
     │   ├── store.ts              # cached /insights payload (meta table + Zustand)
     │   └── afford.ts             # "can I afford this?" pure verdict function
@@ -538,7 +581,8 @@ mobile/
         ├── HoldingScreen.tsx
         ├── RecurringScreen, CashFlowScreen, PaychecksScreen,
         │   LoansScreen, LoanScreen, GoalsScreen, RetirementScreen,
-        │   PerformanceScreen, TaxWatchScreen, ResearchScreen (.tsx)
+        │   PerformanceScreen, TaxWatchScreen, ResearchScreen,
+        │   AgentTradingScreen (.tsx)
         ├── AskScreen.tsx         # Ask Tusk chat (laptop brain + offline fallback)
         └── SettingsScreen.tsx    # paired host, sync, theme, privacy, alerts
 ```

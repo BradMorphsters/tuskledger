@@ -668,6 +668,14 @@ export const runAgentTradingDemo = () => request('/agent-trading/demo-run', { me
 // Loop control — pause/resume/re-arm the policy state (active | paused | halted).
 export const getAgentTradingControl = () => request('/agent-trading/control');
 export const getAgentTradingAutorun = () => request('/agent-trading/autorun');
+export const getAgentTradingPhones = () => request('/agent-trading/phones');
+export const allowAgentTradingPhone = (id) =>
+  request(`/agent-trading/phones/${encodeURIComponent(id)}/allow`, { method: 'POST' });
+export const stopAgentTradingPhone = (id) =>
+  request(`/agent-trading/phones/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+// 'on' (sends a test first), 'off' or 'test'. Can wait on a macOS permission question.
+export const setAgentTradingPhoneAlert = (action) =>
+  request(`/agent-trading/phones/alert/${action}`, { method: 'POST' });
 export const pauseAgentTrading = () => request('/agent-trading/pause', { method: 'POST' });
 export const resumeAgentTrading = () => request('/agent-trading/resume', { method: 'POST' });
 // resetPeak re-baselines the drawdown high-water mark to the sleeve's current value; without it

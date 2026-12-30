@@ -169,6 +169,7 @@ vi.mock('../api/client', () => ({
   runAgentTradingDemo:       vi.fn(() => Promise.resolve({ ok: true, emitted: 0 })),
   getAgentTradingControl:    vi.fn(() => Promise.resolve({ status: 'active', halted: false, paused: false, equity_peak: 0, strategy: 'signal_event', strategies: ['signal_event', 'momentum', 'mean_reversion', 'rotation'] })),
   getAgentTradingAutorun:    vi.fn(() => Promise.resolve({ enabled: false, daily_time_et: '10:00', watch_minutes: 30, checks: [{ name: 'connected', ok: true, detail: 'Robinhood is connected', blocking: true }], runs: [] })),
+  getAgentTradingPhones:     vi.fn(() => Promise.resolve({ phones: [] })),
   pauseAgentTrading:         vi.fn(() => Promise.resolve({ status: 'paused', paused: true })),
   resumeAgentTrading:        vi.fn(() => Promise.resolve({ status: 'active', paused: false })),
   rearmAgentTrading:         vi.fn(() => Promise.resolve({ status: 'active', halted: false, paused: false })),

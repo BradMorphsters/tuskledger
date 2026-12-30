@@ -27,6 +27,7 @@ import {
 } from './api';
 import { clearInsights, storeInsights } from '../insights/store';
 import { refreshDocs } from '../docs/store';
+import { refreshTrading } from '../trading/store';
 import { runAlertsAfterSync } from '../alerts/scheduler';
 import { clearFlags, flushFlags } from '../ask/flags';
 import { forgetMiss } from './connect';
@@ -227,6 +228,8 @@ export async function syncNow(force = false): Promise<void> {
       // The secondary screens' documents, at most every 15 minutes. Not
       // awaited: nothing below needs them, and it never throws.
       refreshDocs();
+      // Orders waiting for an answer, on Home and in Wealth. Never throws.
+      refreshTrading();
       // Best-effort widget update — publishSnapshot already swallows
       // all errors internally, so this never fails a successful sync.
       publishSnapshot();

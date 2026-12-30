@@ -25,6 +25,8 @@
  *                   laptop's own detection via the weekly digest — we
  *                   don't re-derive the statistic on the phone)
  *   price-hike      a recurring charge came in well above its usual amount
+ *   order-waiting   the trading bot has an order that needs an answer (its
+ *                   own switch and its own function, orderAlerts)
  *   digest-ready    first sync on/after the digest day (Sunday) — "your
  *                   week in review is ready"
  *
@@ -88,7 +90,7 @@ export interface AlertInputs {
   digestWeekEnd: string | null;
 }
 
-export type AlertKind = 'bill-due' | 'budget-tier' | 'pace' | 'large-charge' | 'price-hike' | 'digest-ready';
+export type AlertKind = 'bill-due' | 'budget-tier' | 'pace' | 'large-charge' | 'price-hike' | 'digest-ready' | 'order-waiting';
 
 export interface Alert {
   key: string;
@@ -110,6 +112,19 @@ function money(n: number): string {
 
 function kindLabel(kind: string): string {
   return kind === 'mortgage' ? 'Mortgage' : kind === 'credit_card' ? 'Card payment' : 'Bill';
+}
+
+/**
+ * One per order. With `hideAmounts` not even the name of the stock: what
+ * someone trades says as much as how much of it.
+ */
+export function orderAlerts(orders: { id: string; terms: string }[], hideAmounts: boolean): Alert[] {
+  return orders.map((o) => ({
+    key: `order:${o.id}`,
+    kind: 'order-waiting',
+    title: 'An order needs your approval',
+    body: hideAmounts ? 'Open Trading to see it.' : o.terms,
+  }));
 }
 
 /** `hideAmounts`: no dollar figures, percentages or other quantities. */

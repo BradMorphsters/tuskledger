@@ -125,10 +125,12 @@ export default function AgentProposals() {
       {placeResult && <PlaceResult r={placeResult} />}
 
       <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: '0 2px 12px', display: 'flex', alignItems: 'center', gap: 6 }}>
-        <ShieldCheck size={14} style={{ color: GREEN }} />
-        These passed the guardrail gate. <strong>Approve sends the order to Robinhood</strong> when
-        the bot is connected and armed (otherwise it only marks it approved). Reject discards it.
-        Nothing is sent without your Approve.
+        <ShieldCheck size={14} style={{ color: GREEN, flexShrink: 0 }} />
+        <span>
+          These passed the guardrail gate. <strong>Approve sends the order to Robinhood</strong> when
+          the bot is connected and armed (otherwise it only marks it approved). Reject discards it.
+          Nothing is sent without your Approve.
+        </span>
       </p>
 
       {err && <p style={{ fontSize: 13, color: RED, margin: '4px 2px' }}>{err}</p>}

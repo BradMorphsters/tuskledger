@@ -9,6 +9,7 @@
  *   home      house: a turned square for the roof over a body with a door
  *   spending  payment card with its stripe and chip punched out
  *   wealth    three ascending chart columns
+ *   trading   two arrows, up and down
  *   ask       speech bubble with a small tail
  *   settings  gear: a ring with eight teeth (Screen header)
  *   back      chevron (Screen header)
@@ -20,6 +21,7 @@ export type TabIconName =
   | 'home'
   | 'spending'
   | 'wealth'
+  | 'trading'
   | 'ask'
   | 'settings'
   | 'back';
@@ -118,6 +120,37 @@ export default function TabIcon({ name, color, size = 24 }: Props) {
           {col(0.45, 0.5)}
           {col(0.7, 0.75)}
           {col(0.95)}
+        </View>
+      );
+    }
+    case 'trading': {
+      const arrow = (up: boolean) => (
+        <View style={{ height: s * 0.86, width: s * 0.36, alignItems: 'center', transform: [{ rotate: up ? '0deg' : '180deg' }] }}>
+          <View
+            style={{
+              borderLeftWidth: s * 0.2,
+              borderRightWidth: s * 0.2,
+              borderBottomWidth: s * 0.3,
+              borderLeftColor: 'transparent',
+              borderRightColor: 'transparent',
+              borderBottomColor: color,
+            }}
+          />
+          <View
+            style={{
+              flex: 1,
+              width: s * 0.15,
+              backgroundColor: color,
+              borderBottomLeftRadius: s * 0.07,
+              borderBottomRightRadius: s * 0.07,
+            }}
+          />
+        </View>
+      );
+      return (
+        <View style={[styles.box, { width: s, height: s, flexDirection: 'row', gap: s * 0.12 }]}>
+          {arrow(true)}
+          {arrow(false)}
         </View>
       );
     }

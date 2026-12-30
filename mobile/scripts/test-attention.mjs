@@ -236,5 +236,12 @@ eq('withLive: a late snapshot moves the end', withLive(pts(['2026-09-16', 5]), 7
 }
 eq('rangeChange: one point', rangeChange(live.slice(-1), 30), null);
 
+// ── The trading bot's orders ──
+const order = { id: 'o1', terms: 'Buy 10 shares of ZZZQ, at most $2.50 each' };
+const withOrder = run({ bills, orders: [order] });
+eq('an order comes before everything else', [withOrder[0].kind, withOrder[0].severity, withOrder[0].detail], ['order-waiting', 'urgent', order.terms]);
+eq('several orders are one row', run({ orders: [order, { ...order, id: 'o2' }] }).filter((x) => x.kind === 'order-waiting').map((x) => x.title), ['2 orders need your approval']);
+eq('no orders, no row', run({ orders: [] }).some((x) => x.kind === 'order-waiting'), false);
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

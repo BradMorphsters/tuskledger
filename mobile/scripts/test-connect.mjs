@@ -8,6 +8,7 @@ import { registerHooks } from 'node:module';
 
 const stub = `const items = new Map();
   export const AFTER_FIRST_UNLOCK = 0;
+  export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 1;
   export const getItemAsync = async (k) => items.get(k) ?? null;
   export const setItemAsync = async (k, v) => { items.set(k, v); };
   export const deleteItemAsync = async (k, o) => { if (o) items.delete(k); };`;

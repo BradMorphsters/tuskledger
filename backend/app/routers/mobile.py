@@ -28,6 +28,8 @@ Why this router is structurally different from the others:
     additions, not implicit because we forgot to gate them. (POST /ask
     asks a question; POST /ask/feedback files a note about an answer; POST
     /voice/transcribe turns speech into text — none touches the ledger.)
+    The one exception is routers/mobile_trading.py: approving the trading
+    bot's orders, which needs a second secret on top of the device token.
 
 Pairing flow (high level):
 

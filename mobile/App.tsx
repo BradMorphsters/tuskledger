@@ -18,6 +18,7 @@ import {
   DarkTheme,
   DefaultTheme,
   NavigationContainer,
+  createNavigationContainerRef,
   type NavigationState,
 } from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
@@ -25,6 +26,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { ActivityIndicator, AppState, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { onAlertTap } from './src/alerts/notify';
+import type { RootTabParamList } from './src/navigation/types';
 import RootNavigator from './src/navigation/RootNavigator';
 import PairingScreen from './src/screens/PairingScreen';
 import { hydrateFlags } from './src/ask/flags';
@@ -67,6 +70,8 @@ function navThemeFor({ scheme, colors }: Theme) {
   };
 }
 
+const navRef = createNavigationContainerRef<RootTabParamList>();
+
 /**
  * Reads the saved state when it mounts, not when App last rendered: an
  * unlock re-renders LockGate alone, with whatever element App made before.
@@ -77,8 +82,18 @@ function PairedApp({ navState, theme, onUnpaired }: {
   onUnpaired: () => void;
 }) {
   const [initial] = useState(() => navState.current);
+  // Mounted only while unlocked, so a tapped alert waits for Face ID.
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!ready) return;
+    return onAlertTap((kind) => {
+      if (kind === 'order-waiting') navRef.navigate('TradingTab', { screen: 'AgentTrading' });
+    });
+  }, [ready]);
   return (
     <NavigationContainer
+      ref={navRef}
+      onReady={() => setReady(true)}
       theme={theme}
       initialState={initial}
       onStateChange={(s) => {

@@ -12,6 +12,7 @@
  *     hot and need indexes; SecureStore is key/value and slow.
  */
 import { deleteItem, getItem, setItem } from '../state/keychain';
+import { forgetApprovalKey } from '../trading/key';
 import type { PairedHost } from './types';
 
 const KEY_TOKEN = 'tuskledger_device_token';
@@ -90,5 +91,6 @@ export async function clearAllPairing(): Promise<void> {
     deleteItem(KEY_HOST),
     deleteItem(KEY_CURSOR),
     deleteItem(KEY_DEMO_MODE),
+    forgetApprovalKey(),
   ]);
 }

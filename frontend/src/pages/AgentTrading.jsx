@@ -25,6 +25,7 @@ import EmptyState from '../components/EmptyState'
 import AgentActivity from '../components/AgentActivity'
 import AgentControl from '../components/AgentControl'
 import AgentAutorun from '../components/AgentAutorun'
+import AgentPhones from '../components/AgentPhones'
 import AgentBacktest from '../components/AgentBacktest'
 import AgentExposure from '../components/AgentExposure'
 import AgentProposals from '../components/AgentProposals'
@@ -149,6 +150,9 @@ export default function AgentTrading() {
 
       {/* Automatic runs — schedule, readiness checks, what the last run did */}
       <AgentAutorun />
+
+      {/* Which phones may answer the bot's orders */}
+      <AgentPhones />
 
       {/* Human-in-the-loop approval queue — gate-approved orders awaiting your Approve/Reject */}
       <AgentProposals />

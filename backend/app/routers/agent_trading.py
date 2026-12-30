@@ -881,6 +881,12 @@ def agent_trading_approve_proposal(pid: str):
     """The user's in-app approval. Marks the proposal APPROVED and, IF a live broker is armed,
     the backend (the bound agent) places it on this approval. With no armed broker (the default),
     it only marks approved — placement is never reachable without this human action."""
+    return _approve_proposal(pid)
+
+
+def _approve_proposal(pid: str, by: str = "user") -> dict:
+    """What an Approve does, whether tapped here or on the phone (routers/mobile_trading.py).
+    ``by`` is recorded on the proposal."""
     store = _proposal_store()
     p = store.get(pid)
     if p is None:
@@ -890,7 +896,7 @@ def agent_trading_approve_proposal(pid: str):
     # placement is in flight, or a retry of a timed-out order, could double-place a live order.
     if p.status == "pending":
         try:
-            p = store.decide(pid, "approve", by="user")
+            p = store.decide(pid, "approve", by=by)
         except ValueError as e:
             raise HTTPException(status_code=409, detail=str(e))
     elif p.status == "placing":
@@ -1602,6 +1608,11 @@ def _desktop_notify(title: str, body: str) -> None:
         pass
 
 
+def _phone_alert():
+    from app.agent_trading.phone_alert import PhoneAlert
+    return PhoneAlert(resolve_state_path(settings.AGENT_TRADING_STATE).parent / "phone_alert.json")
+
+
 def _autorun_env():
     """Wire the automatic run to the real app: live broker reads, the research files, and the
     same Run-cycle code the button calls (so an automatic cycle and a manual one are identical)."""
@@ -1659,6 +1670,7 @@ def _autorun_env():
         load_stops=lambda: _stop_store().load(),
         stop_pct=max(0.0, float(settings.AGENT_TRADING_ROTATION_STOP_PCT or 0.0)),
         notify=_desktop_notify,
+        order_waiting=lambda: _phone_alert().order_waiting(120),    # how long an order can be approved
     )
 
 

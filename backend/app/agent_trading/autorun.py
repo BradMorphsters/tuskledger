@@ -59,6 +59,7 @@ class Env:
     load_stops: Callable[[], object]               # StopBook
     stop_pct: float = 0.0
     notify: Callable[[str, str], None] = lambda title, body: None
+    order_waiting: Callable[[], None] = lambda: None    # alert the owner's phone
     max_price_age_hours: float = 48.0
 
 
@@ -233,6 +234,7 @@ def _finish(row: dict, env: Env, store: AutorunStore, *, notify_skip: bool = Fal
             n = row["queued"]
             env.notify("Tusk Ledger: order to approve" if n == 1 else f"Tusk Ledger: {n} orders to approve",
                        ", ".join(row["tickers"]) + " — open Agent Trading to approve or reject.")
+            env.order_waiting()
         elif notify_skip and row["trigger"] == "scheduled":
             env.notify("Tusk Ledger: trading run skipped", row["reason"][:180])
     except Exception:  # noqa: BLE001 — a notification must never break a run

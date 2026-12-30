@@ -1,7 +1,7 @@
 /**
  * Route names, params and typed hooks. Owned by the navigation shell.
  *
- * Four tabs, each its own stack (RootNavigator.tsx). The shared routes
+ * Five tabs, each its own stack (RootNavigator.tsx). The shared routes
  * are registered in EVERY stack, so a push stays in the current tab and
  * back returns to where the user was.
  *
@@ -86,6 +86,8 @@ export type WealthStackParamList = SharedStackParamList & {
   Wealth: undefined;
   Investments: undefined;
 };
+/** The bot's orders, and approving them. Live from the laptop, never stored. */
+export type TradingStackParamList = SharedStackParamList & { AgentTrading: undefined };
 export type AskStackParamList = SharedStackParamList & { Ask: undefined };
 
 // Tabs are named apart from their first screen; React Navigation warns
@@ -94,6 +96,7 @@ export type RootTabParamList = {
   HomeTab: NavigatorScreenParams<HomeStackParamList> | undefined;
   SpendingTab: NavigatorScreenParams<SpendingStackParamList> | undefined;
   WealthTab: NavigatorScreenParams<WealthStackParamList> | undefined;
+  TradingTab: NavigatorScreenParams<TradingStackParamList> | undefined;
   AskTab: NavigatorScreenParams<AskStackParamList> | undefined;
 };
 
